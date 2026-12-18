@@ -1,0 +1,769 @@
+'use strict';
+/* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
+
+// ================= Utilidades =================
+const $ = (s, el = document) => el.querySelector(s);
+const STORE = 'planner.v1';
+const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
+const pad = n => String(n).padStart(2, '0');
+const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const ymOf = s => s.slice(0, 7);
+const ymAdd = (ym, n) => { let [y, m] = ym.split('-').map(Number); m += n; y += Math.floor((m - 1) / 12); m = ((m - 1) % 12 + 12) % 12 + 1; return `${y}-${pad(m)}`; };
+const dim = ym => { const [y, m] = ym.split('-').map(Number); return new Date(y, m, 0).getDate(); };
+const mkDate = (ym, day) => `${ym}-${pad(Math.min(Math.max(1, day), dim(ym)))}`;
+const dayOf = s => +s.slice(8, 10);
+const toDate = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const BRL = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
+const money = v => state.hidden ? 'R$ ••••' : BRL.format(v || 0);
+const shortMoney = v => {
+  if (state.hidden) return '•••';
+  const a = Math.abs(v), s = v < 0 ? '-' : '';
+  if (a >= 1e6) return s + (a / 1e6).toFixed(1).replace('.', ',') + 'mi';
+  if (a >= 1e4) return s + Math.round(a / 1e3) + 'k';
+  if (a >= 1e3) return s + (a / 1e3).toFixed(1).replace('.', ',') + 'k';
+  return s + Math.round(a);
+};
+const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+const monthLabel = ym => toDate(ym + '-01').toLocaleDateString('pt-BR', { month: 'long' });
+const monthYear = ym => cap(toDate(ym + '-01').toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' }));
+const dayLabel = s => cap(toDate(s).toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' }));
+const shortDate = s => toDate(s).toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' }).replace('.', '');
+const parseMoney = s => { s = String(s).trim().replace(/[R$\s]/g, ''); if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.'); return Math.round(parseFloat(s) * 100) / 100 || 0; };
+const fmtInput = v => (v ?? '') === '' ? '' : String(v).replace('.', ',');
+
+// ================= Ícones (traço fino, estilo app Itaú) =================
+const P = {
+  home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6"/>',
+  calendar: '<rect x="3" y="4.5" width="18" height="16.5" rx="3"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/><path d="M7.5 13.5h2M11 13.5h2M14.5 13.5h2M7.5 17h2M11 17h2"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13"/><circle cx="3.5" cy="6" r=".6"/><circle cx="3.5" cy="12" r=".6"/><circle cx="3.5" cy="18" r=".6"/>',
+  card: '<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 9.5h19M6 15h4"/>',
+  menu: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+  eyeoff: '<path d="M3 3l18 18"/><path d="M10.6 5.1A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4M6.6 6.6A17 17 0 0 0 2 12s3.6 7 10 7a9.6 9.6 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
+  left: '<path d="M15 5l-7 7 7 7"/>', right: '<path d="M9 5l7 7-7 7"/>',
+  close: '<path d="M6 6l12 12M18 6 6 18"/>',
+  check: '<path d="M4.5 12.5l5 5L20 7"/>',
+  warn: '<path d="M12 3 2 20h20L12 3Z"/><path d="M12 10v4.5M12 17.5v.1"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  barcode: '<path d="M4 5v14M7.5 5v14M10 5v10M13 5v14M16 5v10M19.5 5v14"/>',
+  repeat: '<path d="M17 2.5 20.5 6 17 9.5"/><path d="M3.5 11V9a3 3 0 0 1 3-3h14"/><path d="M7 21.5 3.5 18 7 14.5"/><path d="M20.5 13v2a3 3 0 0 1-3 3h-14"/>',
+  wallet: '<path d="M19 7V5.5A1.5 1.5 0 0 0 17.5 4H5a2 2 0 0 0 0 4h14.5A1.5 1.5 0 0 1 21 9.5v9a1.5 1.5 0 0 1-1.5 1.5H5a2 2 0 0 1-2-2V6"/><circle cx="16.5" cy="14" r="1"/>',
+  bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z"/>',
+  house: '<path d="M3 11 12 4l9 7"/><path d="M5.5 9.5V20h13V9.5"/>',
+  cart: '<path d="M3 4h2.5l2.2 11h10.6L20.5 7H6.4"/><circle cx="9.5" cy="19" r="1.3"/><circle cx="17" cy="19" r="1.3"/>',
+  food: '<path d="M7 3v8a2 2 0 0 0 2-2V3M7 11v10M5 3v6a2 2 0 0 0 2 2"/><path d="M17 21V3c-2.2 0-4 2.5-4 6v4h4"/>',
+  car: '<path d="M5 17h14v-4.5l-1.8-5A2 2 0 0 0 15.3 6H8.7a2 2 0 0 0-1.9 1.5L5 12.5Z"/><path d="M5 12.5h14M5 17v2M19 17v2"/><circle cx="8" cy="14.8" r=".6"/><circle cx="16" cy="14.8" r=".6"/>',
+  heart: '<path d="M12 20s-8-4.6-8-10.5A4.5 4.5 0 0 1 12 6.6a4.5 4.5 0 0 1 8 2.9C20 15.4 12 20 12 20Z"/>',
+  book: '<path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2V5Z"/><path d="M4 19a2 2 0 0 1 2-2h13"/>',
+  film: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M10 9.5v5l4.5-2.5L10 9.5Z"/>',
+  money: '<rect x="2.5" y="6" width="19" height="12" rx="2"/><circle cx="12" cy="12" r="2.6"/><path d="M6 9.5v5M18 9.5v5"/>',
+  tag: '<path d="M3 12V4h8l10 10-8 8L3 12Z"/><circle cx="7.5" cy="8.5" r="1.2"/>',
+  phone: '<rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
+  download: '<path d="M12 3v12M7 10l5 5 5-5M4 20h16"/>',
+  upload: '<path d="M12 15V3M7 8l5-5 5 5M4 20h16"/>',
+  trash: '<path d="M4 7h16M9 7V4.5h6V7M6 7l1 13h10l1-13"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16v4Z"/><path d="M13.5 6.5l4 4"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4.5-6 8-6s7 2 8 6"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.5v.1"/>',
+  sparkle: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/>',
+  income: '<path d="M12 20V5M6 11l6-6 6 6"/>',
+  expense: '<path d="M12 4v15M6 13l6 6 6-6"/>',
+};
+const ic = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24">${P[n] || P.tag}</svg>`;
+
+const CATS = {
+  moradia: { name: 'Moradia', icon: 'house' },
+  contas: { name: 'Contas da casa', icon: 'bolt' },
+  mercado: { name: 'Mercado', icon: 'cart' },
+  alimentacao: { name: 'Alimentação', icon: 'food' },
+  transporte: { name: 'Transporte', icon: 'car' },
+  saude: { name: 'Saúde', icon: 'heart' },
+  educacao: { name: 'Educação', icon: 'book' },
+  lazer: { name: 'Lazer', icon: 'film' },
+  assinaturas: { name: 'Assinaturas', icon: 'repeat' },
+  telefone: { name: 'Celular e internet', icon: 'phone' },
+  salario: { name: 'Salário', icon: 'money' },
+  outros: { name: 'Outros', icon: 'tag' },
+};
+const EXP_CATS = ['moradia', 'contas', 'telefone', 'mercado', 'alimentacao', 'transporte', 'saude', 'educacao', 'lazer', 'assinaturas', 'outros'];
+const INC_CATS = ['salario', 'outros'];
+const CARD_COLORS = ['#EC7000', '#1E1B6E', '#2B2B2E', '#8A05BE', '#0B7A4B', '#B4123C'];
+
+// ================= Estado =================
+const blank = () => ({
+  v: 1, profile: { name: '', balance: 0 }, cards: [], recurring: [], entries: [],
+  paid: {}, overrides: {}, hidden: false,
+});
+let state = load();
+function load() {
+  try { return Object.assign(blank(), JSON.parse(localStorage.getItem(STORE)) || {}); }
+  catch { return blank(); }
+}
+function save() { localStorage.setItem(STORE, JSON.stringify(state)); }
+
+const ui = { tab: 'home', calYm: ymOf(todayStr()), calSel: todayStr(), payYm: ymOf(todayStr()), cardIdx: 0, cardYm: null };
+
+// ================= Regras de cartão =================
+// Fatura "do mês M" = a que vence no mês M. Fecha no dia de fechamento do mês M
+// (ou do mês anterior, se o fechamento vier depois do vencimento no calendário).
+const cardClosing = (c, ym) => mkDate(c.closingDay < c.dueDay ? ym : ymAdd(ym, -1), c.closingDay);
+const cardDue = (c, ym) => mkDate(ym, c.dueDay);
+function invoiceYmFor(c, date) {
+  let ym = ymAdd(ymOf(date), -1);
+  for (let i = 0; i < 4; i++) { if (date < cardClosing(c, ym)) return ym; ym = ymAdd(ym, 1); }
+  return ym;
+}
+function installmentsOf(e, c) {
+  const n = Math.max(1, e.installments || 1), cents = Math.round(e.amount * 100);
+  const base = Math.floor(cents / n), rest = cents - base * n, first = invoiceYmFor(c, e.date);
+  return Array.from({ length: n }, (_, i) => ({ ym: ymAdd(first, i), amount: (base + (i === 0 ? rest : 0)) / 100, n: i + 1, of: n }));
+}
+function invoice(c, ym) {
+  const items = [];
+  for (const e of state.entries) {
+    if (e.cardId !== c.id) continue;
+    for (const p of installmentsOf(e, c)) if (p.ym === ym) items.push({ e, p });
+  }
+  items.sort((a, b) => b.e.date.localeCompare(a.e.date));
+  const total = Math.round(items.reduce((s, x) => s + x.p.amount, 0) * 100) / 100;
+  const key = `c:${c.id}:${ym}`;
+  const t = todayStr(), closing = cardClosing(c, ym), due = cardDue(c, ym);
+  const status = state.paid[key] ? 'paga' : t >= closing ? (t > due ? 'vencida' : 'fechada') : 'aberta';
+  return { ym, items, total, key, due, closing, paid: !!state.paid[key], status };
+}
+const openInvoiceYm = c => invoiceYmFor(c, todayStr());
+function cardUsed(c) {
+  let s = 0;
+  for (const e of state.entries) if (e.cardId === c.id)
+    for (const p of installmentsOf(e, c)) if (!state.paid[`c:${c.id}:${p.ym}`]) s += p.amount;
+  return Math.round(s * 100) / 100;
+}
+
+// ================= Eventos do mês =================
+const sign = ev => ev.kind === 'income' ? 1 : -1;
+function eventsOf(ym) {
+  const ev = [];
+  for (const r of state.recurring) {
+    if (r.start && ym < r.start) continue;
+    if (r.end && ym > r.end) continue;
+    const key = `r:${r.id}:${ym}`;
+    ev.push({ key, date: mkDate(ym, r.day), name: r.name, amount: state.overrides[key] ?? r.amount, kind: r.kind, type: 'recurring', category: r.category, ref: r.id, paid: !!state.paid[key] });
+  }
+  for (const c of state.cards) {
+    const inv = invoice(c, ym);
+    if (inv.total > 0) ev.push({ key: inv.key, date: inv.due, name: `Fatura ${c.name}`, amount: inv.total, kind: 'expense', type: 'card', category: 'cartao', ref: c.id, ym, paid: inv.paid });
+  }
+  for (const e of state.entries) {
+    if (e.cardId || ymOf(e.date) !== ym) continue;
+    const key = `e:${e.id}`;
+    ev.push({ key, date: e.date, name: e.name, amount: e.amount, kind: e.kind, type: 'entry', category: e.category, ref: e.id, paid: !!state.paid[key] });
+  }
+  return ev.sort((a, b) => a.date.localeCompare(b.date) || (b.kind === 'income') - (a.kind === 'income'));
+}
+// Saldo previsto: saldo atual + tudo que ainda não foi pago/recebido até cada dia.
+function projectionMap(ym) {
+  const t = todayStr(), tym = ymOf(t), res = {};
+  if (ym < tym) return res;
+  const evs = [];
+  // meses anteriores: só despesas vencidas não pagas (ainda vão sair da conta)
+  for (let m = ymAdd(tym, -2); m <= ym; m = ymAdd(m, 1)) evs.push(...eventsOf(m).filter(e => !e.paid && (m >= tym || e.kind === 'expense')));
+  evs.sort((a, b) => a.date.localeCompare(b.date));
+  let bal = state.profile.balance, i = 0;
+  const startDay = ym === tym ? dayOf(t) : 1;
+  for (let d = startDay; d <= dim(ym); d++) {
+    const ds = mkDate(ym, d);
+    while (i < evs.length && evs[i].date <= ds) { bal += sign(evs[i]) * evs[i].amount; i++; }
+    res[ds] = Math.round(bal * 100) / 100;
+  }
+  return res;
+}
+function evStatus(ev) {
+  const t = todayStr();
+  if (ev.paid) return ev.kind === 'income' ? ['Recebido', 'ok'] : ['Pago', 'ok'];
+  if (ev.date < t) return ev.kind === 'income' ? ['Atrasado', 'late'] : ['Vencido', 'late'];
+  if (ev.date === t) return ['Hoje', 'soon'];
+  const diff = Math.round((toDate(ev.date) - toDate(t)) / 864e5);
+  if (diff <= 3) return [`Em ${diff} dia${diff > 1 ? 's' : ''}`, 'soon'];
+  return [shortDate(ev.date), ''];
+}
+function evIcon(ev) {
+  if (ev.type === 'card') return 'card';
+  return (CATS[ev.category] || CATS.outros).icon;
+}
+function setPaid(ev, val) {
+  if (!!state.paid[ev.key] === val) return;
+  if (val) state.paid[ev.key] = true; else delete state.paid[ev.key];
+  state.profile.balance = Math.round((state.profile.balance + (val ? 1 : -1) * sign(ev) * ev.amount) * 100) / 100;
+  save();
+}
+
+// ================= Componentes =================
+function itemRow(ev, opts = {}) {
+  const [st, cls] = evStatus(ev);
+  const inc = ev.kind === 'income';
+  const sub = opts.sub ?? (ev.type === 'card' ? 'Fatura do cartão' : ev.type === 'recurring' ? (inc ? 'Receita fixa' : 'Conta fixa') : (CATS[ev.category] || CATS.outros).name);
+  return `<button class="item ${ev.paid ? 'paid' : ''}" data-ev="${esc(ev.key)}">
+    <div class="ic ${ev.paid ? 'done' : inc ? 'inc' : ''}">${ev.paid ? ic('check') : ic(evIcon(ev))}</div>
+    <div class="grow"><div class="t">${esc(ev.name)}</div><div class="s">${esc(sub)} · <span class="badge ${cls}">${st}</span></div></div>
+    <div class="v ${inc && !ev.paid ? 'pos' : ''}">${inc ? '+ ' : ''}${money(ev.amount)}</div>
+  </button>`;
+}
+const card = (inner, cls = '') => `<section class="card ${cls}">${inner}</section>`;
+const linkRow = (icon, label, value, action, extra = '') => `<button class="link-row" data-action="${action}" ${extra}>${icon ? `<span style="color:var(--orange)">${ic(icon)}</span>` : ''}<span class="grow" style="flex:1">${label}</span>${value ? `<span class="strong">${value}</span>` : ''}${ic('right', 'chev')}</button>`;
+const findEv = key => {
+  const [type, id, ym] = key.split(':');
+  if (type === 'e') { const e = state.entries.find(x => x.id === id); return e && eventsOf(ymOf(e.date)).find(x => x.key === key); }
+  return eventsOf(ym).find(x => x.key === key);
+};
+
+// ================= Telas =================
+const TABS = [
+  ['home', 'Início', 'home'], ['cal', 'Calendário', 'calendar'], ['pay', 'Pagamentos', 'list'],
+  ['cards', 'Cartões', 'card'], ['menu', 'Menu', 'menu'],
+];
+function renderTabs() {
+  $('#tabbar').innerHTML = TABS.map(([k, l, i]) => `<button data-tab="${k}" class="${ui.tab === k ? 'on' : ''}"><span class="pill">${ic(i)}</span>${l}</button>`).join('');
+  $('#fab').innerHTML = ic('plus');
+}
+function render() {
+  renderTabs();
+  const v = { home: viewHome, cal: viewCal, pay: viewPay, cards: viewCards, menu: viewMenu }[ui.tab];
+  $('#view').innerHTML = v();
+  if (ui.tab === 'cards') bindCardStrip();
+}
+function pageTitle(t) {
+  return `<div class="wrap page-title"><h1>${t}</h1><button class="icon-btn" data-action="toggle-hide" aria-label="Mostrar/ocultar valores">${ic(state.hidden ? 'eyeoff' : 'eye')}</button></div>`;
+}
+
+function viewHome() {
+  const t = todayStr(), ym = ymOf(t), name = state.profile.name || 'você';
+  const proj = projectionMap(ym), endBal = proj[mkDate(ym, dim(ym))] ?? state.profile.balance;
+  const evs = eventsOf(ym);
+  const late = [...eventsOf(ymAdd(ym, -1)), ...evs].filter(e => !e.paid && e.kind === 'expense' && e.date < t);
+  const toPay = evs.filter(e => !e.paid && e.kind === 'expense' && e.date >= t);
+  const toRecv = evs.filter(e => !e.paid && e.kind === 'income');
+  const paid = evs.filter(e => e.paid && e.kind === 'expense');
+  const sum = a => a.reduce((s, e) => s + e.amount, 0);
+  const upcoming = [...late, ...toPay, ...eventsOf(ymAdd(ym, 1)).filter(e => !e.paid && e.kind === 'expense')].slice(0, 6);
+  const initials = (state.profile.name || 'Eu').split(/\s+/).map(s => s[0]).slice(0, 2).join('').toUpperCase();
+  const empty = !state.cards.length && !state.recurring.length && !state.entries.length;
+
+  const cardsHtml = state.cards.length ? `<div class="cc-strip">${state.cards.map((c, i) => {
+    const inv = invoice(c, openInvoiceYm(c)), used = cardUsed(c), pct = c.limit ? Math.min(100, used / c.limit * 100) : 0;
+    return `<button class="cc-mini" data-action="open-card" data-i="${i}">
+      <div class="row small"><span class="mc"><i></i><i></i></span><span class="grow">${esc(c.name)}${c.last4 ? ' · ' + esc(c.last4) : ''}</span></div>
+      <div class="label" style="margin-top:12px">Fatura aberta</div><div class="mid">${money(inv.total)}</div>
+      <div class="small">Vence ${shortDate(inv.due)} · melhor compra dia ${c.closingDay}</div>
+      ${c.limit ? `<div class="bar"><i style="width:${pct}%"></i></div><div class="small" style="margin-top:6px">Disponível ${money(c.limit - used)}</div>` : ''}
+    </button>`;
+  }).join('')}</div>` : `<div class="card empty">Nenhum cartão ainda.<div class="btns"><button class="btn outline" data-action="new" data-kind="card">Adicionar cartão</button></div></div>`;
+
+  return `
+  <header class="header"><div class="wrap">
+    <div class="avatar">${esc(initials)}</div>
+    <div><h1>Olá, ${esc(name)}</h1><div class="sub">${dayLabel(t)}</div></div>
+    <div class="spacer"></div>
+    <button class="icon-btn" data-action="toggle-hide" aria-label="Mostrar/ocultar valores">${ic(state.hidden ? 'eyeoff' : 'eye')}</button>
+  </div></header>
+  <div class="hero"><div class="wrap">
+    <div class="cols">
+      <div>
+        ${card(`
+          <div class="card-head">${ic('wallet')}<span class="grow">Meu saldo</span><button class="small" data-action="edit-balance" style="color:var(--navy);font-weight:600">Atualizar</button></div>
+          <div class="label">Saldo em conta hoje</div>
+          <div class="big ${state.profile.balance < 0 ? 'neg' : ''}">${money(state.profile.balance)}</div>
+          <div class="sep"></div>
+          <div class="row"><span class="grow small">Previsto para ${shortDate(mkDate(ym, dim(ym)))}</span><span class="mid ${endBal < 0 ? 'neg' : ''}">${money(endBal)}</span></div>
+          <div class="row" style="margin-top:8px"><span class="grow small">A receber no mês</span><span class="strong pos">${money(sum(toRecv))}</span></div>
+          <div class="row" style="margin-top:6px"><span class="grow small">A pagar no mês</span><span class="strong">${money(sum(toPay) + sum(late))}</span></div>
+        `)}
+        <div class="quick">
+          <button data-action="new" data-kind="expense"><span class="sq">${ic('expense')}</span>Despesa</button>
+          <button data-action="new" data-kind="income"><span class="sq">${ic('income')}</span>Receita</button>
+          <button data-action="new" data-kind="recurring"><span class="sq">${ic('repeat')}</span>Conta fixa</button>
+          <button data-action="new" data-kind="card"><span class="sq">${ic('card')}</span>Cartão</button>
+          <button data-tab="cal"><span class="sq">${ic('calendar')}</span>Calendário</button>
+        </div>
+        ${empty ? card(`<div class="card-head">${ic('sparkle')}<span class="grow strong">Comece por aqui</span></div>
+          <p class="small" style="line-height:1.5">Cadastre seus cartões (com dia de fechamento e vencimento), suas contas fixas e seu salário. O calendário calcula sozinho quanto sobra em cada dia do mês.</p>
+          <div class="btns"><button class="btn primary" data-action="onboard">Configurar agora</button><button class="btn outline" data-action="demo">Ver exemplo</button></div>`) : ''}
+        <div class="section-title">Meus compromissos de ${monthLabel(ym)}</div>
+        ${card(`
+          ${linkRow('warn', 'Vencidos', `<span class="${late.length ? 'neg' : ''}">${money(sum(late))}</span>`, 'go-pay')}
+          ${linkRow('barcode', 'A vencer', money(sum(toPay)), 'go-pay')}
+          ${linkRow('check', 'Pagos', money(sum(paid)), 'go-pay')}
+        `, '')}
+      </div>
+      <div>
+        <div class="section-title" style="margin-top:14px">Cartões</div>
+        ${cardsHtml}
+        <div class="section-title">Próximos vencimentos</div>
+        ${card(upcoming.length ? upcoming.map(e => itemRow(e)).join('') : `<div class="empty">Nada pendente por enquanto 🎉</div>`)}
+      </div>
+    </div>
+  </div></div>`;
+}
+
+function viewCal() {
+  const ym = ui.calYm, t = todayStr();
+  const evs = eventsOf(ym), proj = projectionMap(ym);
+  const byDay = {};
+  for (const e of evs) (byDay[e.date] ||= []).push(e);
+  const first = toDate(ym + '-01').getDay();
+  let cells = '';
+  for (let i = 0; i < first; i++) cells += `<div class="d out"></div>`;
+  for (let d = 1; d <= dim(ym); d++) {
+    const ds = mkDate(ym, d), list = byDay[ds] || [], b = proj[ds];
+    const dots = list.slice(0, 4).map(e => `<span class="dot ${e.paid ? 'done' : e.kind === 'income' ? 'inc' : ds < t ? 'late' : ''}"></span>`).join('');
+    cells += `<button class="d ${ds === t ? 'today' : ''} ${ds === ui.calSel ? 'sel' : ''}" data-day="${ds}">
+      <span class="n">${d}</span><span class="dots">${dots}</span>
+      ${b !== undefined ? `<span class="b ${b < 0 ? 'neg' : ''}">${shortMoney(b)}</span>` : ''}
+    </button>`;
+  }
+  const inc = evs.filter(e => e.kind === 'income').reduce((s, e) => s + e.amount, 0);
+  const exp = evs.filter(e => e.kind === 'expense').reduce((s, e) => s + e.amount, 0);
+  const endBal = proj[mkDate(ym, dim(ym))];
+  const sel = ymOf(ui.calSel) === ym ? ui.calSel : null;
+  const selList = sel ? (byDay[sel] || []) : [];
+  return `${pageTitle('Calendário')}
+  <div class="wrap"><div class="cols">
+    <div>
+      ${card(`
+        <div class="monthnav">
+          <button class="icon-btn" data-action="cal-prev" aria-label="Mês anterior">${ic('left')}</button>
+          <h2>${monthYear(ym)}</h2>
+          <button class="icon-btn" data-action="cal-next" aria-label="Próximo mês">${ic('right')}</button>
+        </div>
+        <div class="cal">${['D', 'S', 'T', 'Q', 'Q', 'S', 'S'].map(w => `<div class="wd">${w}</div>`).join('')}${cells}</div>
+        <div class="legend"><span><i style="background:var(--orange)"></i>A pagar</span><span><i style="background:var(--green)"></i>A receber</span><span><i style="background:var(--red)"></i>Vencido</span><span><i style="background:#C4C5CC"></i>Pago</span><span>Número = saldo previsto</span></div>
+      `)}
+    </div>
+    <div>
+      ${card(`
+        <div class="row"><span class="grow small">Entradas do mês</span><span class="strong pos">${money(inc)}</span></div>
+        <div class="row" style="margin-top:8px"><span class="grow small">Saídas do mês</span><span class="strong">${money(exp)}</span></div>
+        ${endBal !== undefined ? `<div class="sep"></div><div class="row"><span class="grow small">Saldo previsto no fim do mês</span><span class="mid ${endBal < 0 ? 'neg' : ''}">${money(endBal)}</span></div>` : ''}
+      `)}
+      ${sel ? card(`
+        <div class="card-head"><span class="grow strong">${dayLabel(sel)}</span></div>
+        ${proj[sel] !== undefined ? `<div class="small" style="margin-top:4px">Saldo previsto ao fim do dia: <b class="${proj[sel] < 0 ? 'neg' : ''}">${money(proj[sel])}</b></div>` : ''}
+        <div style="margin-top:6px">${selList.length ? selList.map(e => itemRow(e)).join('') : `<div class="empty">Nenhum lançamento neste dia.</div>`}</div>
+        <div class="btns"><button class="btn outline" data-action="new" data-kind="expense" data-date="${sel}">+ Despesa neste dia</button></div>
+      `) : ''}
+    </div>
+  </div></div>`;
+}
+
+function viewPay() {
+  const ym = ui.payYm, t = todayStr();
+  const evs = eventsOf(ym);
+  const exp = evs.filter(e => e.kind === 'expense'), inc = evs.filter(e => e.kind === 'income');
+  const late = exp.filter(e => !e.paid && e.date < t), open = exp.filter(e => !e.paid && e.date >= t), done = exp.filter(e => e.paid);
+  const sum = a => a.reduce((s, e) => s + e.amount, 0);
+  const tabs = [-1, 0, 1, 2].map(n => ymAdd(ymOf(t), n));
+  const block = (title, list, emptyMsg) => `<div class="section-title">${title}</div>${card(list.length ? list.map(e => itemRow(e)).join('') : `<div class="empty">${emptyMsg}</div>`)}`;
+  return `${pageTitle('Pagamentos')}
+  <div class="wrap">
+    <div class="tabs-line">${tabs.map(m => `<button class="${m === ym ? 'on' : ''}" data-action="pay-ym" data-ym="${m}">${cap(monthLabel(m))}</button>`).join('')}</div>
+    <div class="cols"><div>
+      ${card(`<div class="small">Meus compromissos</div>
+        <div class="mid" style="margin-top:6px;line-height:1.3">Você tem ${money(sum(late) + sum(open))} em pagamentos previstos para ${monthLabel(ym)}</div>
+        <div class="sep"></div>
+        <div class="row"><span style="color:var(--orange)">${ic('warn')}</span><span class="grow">Vencidos</span><b class="${late.length ? 'neg' : ''}">${money(sum(late))}</b></div>
+        <div class="row" style="margin-top:12px"><span style="color:var(--orange)">${ic('barcode')}</span><span class="grow">A vencer</span><b>${money(sum(open))}</b></div>
+        <div class="row" style="margin-top:12px"><span style="color:var(--orange)">${ic('check')}</span><span class="grow">Pagos</span><b>${money(sum(done))}</b></div>
+      `)}
+      ${late.length ? block('Vencidos', late, '') : ''}
+      ${block('A vencer', open, 'Nada a vencer neste mês.')}
+      ${block('Receitas', inc, 'Nenhuma receita prevista.')}
+    </div><div>
+      ${done.length ? block('Pagos', done, '') : ''}
+      <div class="section-title">Contas e receitas fixas</div>
+      ${card(state.recurring.length ? state.recurring.map(r => `<button class="item" data-action="edit-rec" data-id="${r.id}">
+        <div class="ic ${r.kind === 'income' ? 'inc' : ''}">${ic((CATS[r.category] || CATS.outros).icon)}</div>
+        <div class="grow"><div class="t">${esc(r.name)}</div><div class="s">Todo dia ${r.day}${r.end ? ' · até ' + monthYear(r.end) : ''}</div></div>
+        <div class="v ${r.kind === 'income' ? 'pos' : ''}">${money(r.amount)}</div></button>`).join('') : `<div class="empty">Cadastre luz, internet, aluguel, salário…</div>`)
+        .replace('</section>', `<div class="btns"><button class="btn outline" data-action="new" data-kind="recurring">+ Nova conta fixa</button></div></section>`)}
+    </div></div>
+  </div>`;
+}
+
+function viewCards() {
+  if (!state.cards.length) return `${pageTitle('Cartões')}<div class="wrap">${card(`<div class="empty">Adicione seu primeiro cartão de crédito para acompanhar faturas e parcelas.</div><div class="btns"><button class="btn primary" data-action="new" data-kind="card">Adicionar cartão</button></div>`)}</div>`;
+  ui.cardIdx = Math.min(ui.cardIdx, state.cards.length - 1);
+  const c = state.cards[ui.cardIdx];
+  const ym = ui.cardYm || openInvoiceYm(c);
+  const inv = invoice(c, ym), used = cardUsed(c);
+  const statusLbl = { aberta: 'Fatura aberta', fechada: 'Fatura fechada', vencida: 'Fatura vencida', paga: 'Fatura paga' }[inv.status];
+  const groups = {};
+  for (const x of inv.items) (groups[x.e.date] ||= []).push(x);
+  const strip = state.cards.map((k, i) => {
+    const ki = invoice(k, openInvoiceYm(k));
+    return `<button class="cc ${i === ui.cardIdx ? '' : 'dim'}" data-action="pick-card" data-i="${i}" style="background:linear-gradient(135deg, ${k.color}, ${k.color}dd)">
+      <div class="top"><span><span class="mc"><i></i><i></i></span>Crédito</span><span>${esc(k.last4 || '')}</span></div>
+      <div><div class="name">${esc(k.name)}</div><div class="small" style="color:#fff;opacity:.85;margin-top:6px">Fatura aberta</div><div class="val">${money(ki.total)}</div></div>
+    </button>`;
+  }).join('');
+  return `${pageTitle('Cartões')}
+  <div class="wrap">
+    <div class="cc-strip" id="ccstrip">${strip}</div>
+    <div class="dots-nav">${state.cards.map((_, i) => `<i class="${i === ui.cardIdx ? 'on' : ''}"></i>`).join('')}</div>
+    <div class="cols"><div>
+      ${card(`<div class="row"><span class="grow">Limite disponível</span><b>${c.limit ? money(c.limit - used) : '—'}</b></div>
+        ${c.limit ? `<div class="small" style="margin-top:4px">Usado ${money(used)} de ${money(c.limit)}</div>` : ''}`)}
+      ${card(`
+        <div class="monthnav">
+          <button class="icon-btn" data-action="inv-prev">${ic('left')}</button>
+          <h2>${monthYear(ym)}</h2>
+          <button class="icon-btn" data-action="inv-next">${ic('right')}</button>
+        </div>
+        <div class="row"><span class="grow">${statusLbl}</span><span class="badge ${inv.status === 'paga' ? 'ok' : inv.status === 'vencida' ? 'late' : inv.status === 'fechada' ? 'soon' : ''}">${inv.status}</span></div>
+        <div class="big">${money(inv.total)}</div>
+        <div class="small" style="margin-top:6px">Fecha em ${shortDate(inv.closing)} · vence em ${shortDate(inv.due)}</div>
+        <div class="small strong" style="margin-top:4px;color:var(--text)">Melhor data de compra: dia ${c.closingDay}</div>
+        <div class="btns">
+          <button class="btn outline" data-action="edit-card" data-id="${c.id}">Editar cartão</button>
+          ${inv.total > 0 ? `<button class="btn primary" data-action="toggle-inv" data-key="${inv.key}">${inv.paid ? 'Desmarcar' : 'Marcar paga'}</button>` : ''}
+        </div>
+      `)}
+      <div class="quick">
+        <button data-action="new" data-kind="expense" data-card="${c.id}"><span class="sq">${ic('cart')}</span>Nova compra</button>
+        <button data-action="new" data-kind="card"><span class="sq">${ic('plus')}</span>Novo cartão</button>
+      </div>
+    </div><div>
+      <div class="section-title" style="margin-top:14px">Lançamentos da fatura</div>
+      ${card(Object.keys(groups).length ? Object.entries(groups).map(([d, list]) => `
+        <div class="small strong" style="color:var(--text);margin-top:8px">${dayLabel(d)}</div>
+        ${list.map(({ e, p }) => `<button class="item" data-action="edit-entry" data-id="${e.id}">
+          <div class="ic">${ic((CATS[e.category] || CATS.outros).icon)}</div>
+          <div class="grow"><div class="t">${esc(e.name)}</div><div class="s">${(CATS[e.category] || CATS.outros).name}${p.of > 1 ? ` · parcela ${p.n}/${p.of}` : ''}</div></div>
+          <div class="v">${money(p.amount)}${p.of > 1 ? `<span class="small">total ${money(e.amount)}</span>` : ''}</div></button>`).join('')}
+      `).join('') : `<div class="empty">Nenhuma compra nesta fatura.</div>`)}
+    </div></div>
+  </div>`;
+}
+function bindCardStrip() {
+  const s = $('#ccstrip'); if (!s) return;
+  const el = s.children[ui.cardIdx];
+  if (el) s.scrollLeft = el.offsetLeft - (s.clientWidth - el.clientWidth) / 2;
+}
+
+function viewMenu() {
+  return `${pageTitle('Menu')}
+  <div class="wrap"><div class="cols"><div>
+    ${card(`
+      ${linkRow('user', 'Meu nome', esc(state.profile.name || '—'), 'edit-name')}
+      ${linkRow('wallet', 'Saldo em conta', money(state.profile.balance), 'edit-balance')}
+      ${linkRow('card', 'Meus cartões', state.cards.length, 'go-cards')}
+      ${linkRow('repeat', 'Contas e receitas fixas', state.recurring.length, 'go-pay')}
+    `)}
+    <div class="section-title">Lembretes</div>
+    ${card(`
+      ${linkRow('calendar', 'Enviar vencimentos para o Calendário', '', 'ics')}
+      <p class="small" style="line-height:1.5;margin:8px 0 0">Gera um arquivo com os próximos 12 meses de contas e faturas, com alerta 2 dias antes e no dia. Abra no iPhone/Mac para adicionar ao app Calendário — é assim que você recebe notificações, de graça.</p>
+    `)}
+  </div><div>
+    <div class="section-title" style="margin-top:14px">Seus dados</div>
+    ${card(`
+      ${linkRow('download', 'Fazer backup (exportar)', '', 'export')}
+      ${linkRow('upload', 'Restaurar backup (importar)', '', 'import')}
+      ${linkRow('sparkle', 'Carregar dados de exemplo', '', 'demo')}
+      ${linkRow('trash', '<span class="neg">Apagar tudo</span>', '', 'wipe')}
+      <p class="small" style="line-height:1.5;margin:8px 0 0">Os dados ficam só neste aparelho. Para levar do Mac para o iPhone (ou vice-versa), faça backup e salve no iCloud Drive; no outro aparelho, use "Restaurar backup".</p>
+    `)}
+    <div class="section-title">Instalar como app</div>
+    ${card(`<p class="small" style="line-height:1.6;margin:0"><b>iPhone:</b> abra no Safari → botão Compartilhar → <b>Adicionar à Tela de Início</b>.<br><b>Mac:</b> no Safari → menu Arquivo → <b>Adicionar ao Dock</b>.</p>`)}
+  </div></div></div>`;
+}
+
+// ================= Sheets (formulários) =================
+function openSheet(html) {
+  $('#sheet-root').innerHTML = `<div class="overlay" data-action="close-sheet"><div class="sheet"><div class="grab"></div>${html}</div></div>`;
+  const f = $('#sheet-root input:not([type=hidden])'); if (f && matchMedia('(min-width:900px)').matches) f.focus();
+}
+const closeSheet = () => { $('#sheet-root').innerHTML = ''; };
+const sheetHead = t => `<h3><span>${t}</span><button class="icon-btn" data-action="close-sheet">${ic('close')}</button></h3>`;
+const field = (label, input) => `<label class="field"><span>${label}</span>${input}</label>`;
+const catChips = (cats, sel) => `<div class="chips">${cats.map(k => `<button type="button" class="chip ${k === sel ? 'on' : ''}" data-chip="category" data-v="${k}">${ic(CATS[k].icon)}${CATS[k].name}</button>`).join('')}</div><input type="hidden" name="category" value="${sel}">`;
+
+function formEntry(kind, e = {}, preset = {}) {
+  const inc = kind === 'income';
+  const cardSel = e.cardId ?? preset.card ?? '';
+  const opts = `<option value="">${inc ? 'Conta / dinheiro' : 'Débito, Pix ou dinheiro'}</option>` + state.cards.map(c => `<option value="${c.id}" ${c.id === cardSel ? 'selected' : ''}>Cartão ${esc(c.name)}</option>`).join('');
+  openSheet(`${sheetHead(e.id ? 'Editar lançamento' : inc ? 'Nova receita' : 'Nova despesa')}
+  <form data-form="entry">
+    <input type="hidden" name="id" value="${e.id || ''}"><input type="hidden" name="kind" value="${kind}">
+    ${field('Descrição', `<input name="name" required placeholder="${inc ? 'Ex.: Freela, reembolso' : 'Ex.: Mercado, farmácia'}" value="${esc(e.name || '')}">`)}
+    <div class="fields2">
+      ${field(inc ? 'Valor' : 'Valor total', `<input name="amount" inputmode="decimal" required placeholder="0,00" value="${fmtInput(e.amount)}">`)}
+      ${field('Data', `<input name="date" type="date" required value="${e.date || preset.date || todayStr()}">`)}
+    </div>
+    ${inc ? '' : `<div class="fields2">
+      ${field('Pagar com', `<select name="cardId" data-toggle-inst>${opts}</select>`)}
+      ${field('Parcelas', `<select name="installments" ${cardSel ? '' : 'disabled'}>${Array.from({ length: 24 }, (_, i) => `<option ${(e.installments || 1) === i + 1 ? 'selected' : ''} value="${i + 1}">${i + 1}x</option>`).join('')}</select>`)}
+    </div>`}
+    <div class="small" style="margin:4px 2px 6px">Categoria</div>
+    ${catChips(inc ? INC_CATS : EXP_CATS, e.category || (inc ? 'outros' : 'mercado'))}
+    ${inc ? '' : `<p class="small" style="margin:0 2px 10px">No cartão, a compra entra na fatura certa conforme o dia de fechamento. Fora do cartão, desconta do saldo se a data já passou.</p>`}
+    <div class="btns">${e.id ? `<button type="button" class="btn danger" data-action="del-entry" data-id="${e.id}">Excluir</button>` : ''}<button class="btn primary">Salvar</button></div>
+  </form>`);
+}
+function formRecurring(r = {}) {
+  const kind = r.kind || 'expense';
+  openSheet(`${sheetHead(r.id ? 'Editar conta fixa' : 'Nova conta ou receita fixa')}
+  <form data-form="recurring">
+    <input type="hidden" name="id" value="${r.id || ''}">
+    <div class="seg" style="margin-bottom:12px"><button type="button" class="${kind === 'expense' ? 'on' : ''}" data-seg="kind" data-v="expense">Conta a pagar</button><button type="button" class="${kind === 'income' ? 'on' : ''}" data-seg="kind" data-v="income">Receita (salário)</button></div>
+    <input type="hidden" name="kind" value="${kind}">
+    ${field('Nome', `<input name="name" required placeholder="Ex.: Luz, Internet, Aluguel, Salário" value="${esc(r.name || '')}">`)}
+    <div class="fields2">
+      ${field('Valor mensal', `<input name="amount" inputmode="decimal" required placeholder="0,00" value="${fmtInput(r.amount)}">`)}
+      ${field('Dia do mês', `<input name="day" type="number" min="1" max="31" required value="${r.day || ''}" placeholder="10">`)}
+    </div>
+    <div class="fields2">
+      ${field('Começa em', `<input name="start" type="month" value="${r.start || ymOf(todayStr())}">`)}
+      ${field('Termina em (opcional)', `<input name="end" type="month" value="${r.end || ''}">`)}
+    </div>
+    <div class="small" style="margin:4px 2px 6px">Categoria</div>
+    ${catChips(kind === 'income' ? INC_CATS : EXP_CATS, r.category || (kind === 'income' ? 'salario' : 'contas'))}
+    <div class="btns">${r.id ? `<button type="button" class="btn danger" data-action="del-rec" data-id="${r.id}">Excluir</button>` : ''}<button class="btn primary">Salvar</button></div>
+  </form>`);
+}
+function formCard(c = {}) {
+  const color = c.color || CARD_COLORS[state.cards.length % CARD_COLORS.length];
+  openSheet(`${sheetHead(c.id ? 'Editar cartão' : 'Novo cartão de crédito')}
+  <form data-form="card">
+    <input type="hidden" name="id" value="${c.id || ''}"><input type="hidden" name="color" value="${color}">
+    ${field('Nome do cartão', `<input name="name" required placeholder="Ex.: Platinum, Nubank" value="${esc(c.name || '')}">`)}
+    <div class="fields2">
+      ${field('Final (opcional)', `<input name="last4" inputmode="numeric" maxlength="4" placeholder="6156" value="${esc(c.last4 || '')}">`)}
+      ${field('Limite', `<input name="limit" inputmode="decimal" placeholder="0,00" value="${fmtInput(c.limit)}">`)}
+    </div>
+    <div class="fields2">
+      ${field('Dia de fechamento', `<input name="closingDay" type="number" min="1" max="31" required value="${c.closingDay || ''}" placeholder="30">`)}
+      ${field('Dia de vencimento', `<input name="dueDay" type="number" min="1" max="31" required value="${c.dueDay || ''}" placeholder="7">`)}
+    </div>
+    <div class="small" style="margin:4px 2px 6px">Cor</div>
+    <div class="colors">${CARD_COLORS.map(k => `<button type="button" data-color="${k}" class="${k === color ? 'on' : ''}" style="background:${k}"></button>`).join('')}</div>
+    <div class="btns">${c.id ? `<button type="button" class="btn danger" data-action="del-card" data-id="${c.id}">Excluir</button>` : ''}<button class="btn primary">Salvar</button></div>
+  </form>`);
+}
+function sheetEvent(ev) {
+  const [st, cls] = evStatus(ev);
+  const inc = ev.kind === 'income';
+  const r = ev.type === 'recurring' && state.recurring.find(x => x.id === ev.ref);
+  openSheet(`${sheetHead(esc(ev.name))}
+    ${card(`<div class="small">${ev.type === 'card' ? 'Fatura do cartão' : ev.type === 'recurring' ? (inc ? 'Receita fixa' : 'Conta fixa') : (CATS[ev.category] || CATS.outros).name}</div>
+      <div class="big ${inc ? 'pos' : ''}">${money(ev.amount)}</div>
+      <div class="row" style="margin-top:8px"><span class="grow small">${dayLabel(ev.date)}</span><span class="badge ${cls}">${st}</span></div>`)}
+    ${r ? `<form data-form="override"><input type="hidden" name="key" value="${ev.key}">
+      ${field(`Valor só em ${monthLabel(ymOf(ev.date))} (ex.: conta de luz variou)`, `<input name="amount" inputmode="decimal" value="${fmtInput(ev.amount)}">`)}
+      <button class="btn outline" style="width:100%;margin-bottom:6px">Atualizar valor deste mês</button></form>` : ''}
+    <div class="btns">
+      ${ev.type === 'card' ? `<button class="btn outline" data-action="open-card-id" data-id="${ev.ref}" data-ym="${ev.ym}">Ver fatura</button>` : ''}
+      ${r ? `<button class="btn outline" data-action="edit-rec" data-id="${r.id}">Editar conta fixa</button>` : ''}
+      ${ev.type === 'entry' ? `<button class="btn outline" data-action="edit-entry" data-id="${ev.ref}">Editar</button>` : ''}
+    </div>
+    <div class="btns"><button class="btn primary" data-action="toggle-paid" data-key="${ev.key}">${ev.paid ? 'Desmarcar' : inc ? 'Marcar como recebido' : 'Marcar como pago'}</button></div>
+    <p class="small" style="text-align:center;margin-top:10px">${ev.paid ? 'Desmarcar devolve o valor ao saldo.' : `Ao marcar, o saldo em conta é ${inc ? 'somado' : 'descontado'} automaticamente.`}</p>`);
+}
+function sheetBalance() {
+  openSheet(`${sheetHead('Saldo em conta hoje')}
+  <form data-form="balance">
+    ${field('Quanto você tem na conta agora?', `<input name="balance" inputmode="decimal" value="${fmtInput(state.profile.balance)}">`)}
+    <p class="small" style="margin:0 2px 12px">Use o valor do app do seu banco. A previsão do calendário parte daqui.</p>
+    <div class="btns"><button class="btn primary">Salvar</button></div>
+  </form>`);
+}
+function sheetName() {
+  openSheet(`${sheetHead('Como quer ser chamado?')}
+  <form data-form="name">${field('Nome', `<input name="name" value="${esc(state.profile.name)}">`)}<div class="btns"><button class="btn primary">Salvar</button></div></form>`);
+}
+function sheetNew() {
+  openSheet(`${sheetHead('Adicionar')}
+  <div class="tiles">
+    <button class="tile" data-action="new" data-kind="expense">${ic('expense')}<span>Despesa</span></button>
+    <button class="tile" data-action="new" data-kind="income">${ic('income')}<span>Receita</span></button>
+    <button class="tile" data-action="new" data-kind="recurring">${ic('repeat')}<span>Conta fixa</span></button>
+    <button class="tile" data-action="new" data-kind="card">${ic('card')}<span>Cartão de crédito</span></button>
+  </div>`);
+}
+
+// ================= Ações =================
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2200); }
+function download(name, text, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+function exportIcs() {
+  const tym = ymOf(todayStr()), lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Planner Financeiro//PT-BR', 'CALSCALE:GREGORIAN', 'X-WR-CALNAME:Contas a pagar'];
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z';
+  for (let i = 0; i < 12; i++) for (const ev of eventsOf(ymAdd(tym, i))) {
+    if (ev.paid || ev.date < todayStr()) continue;
+    const d = ev.date.replace(/-/g, ''), next = (() => { const x = toDate(ev.date); x.setDate(x.getDate() + 1); return `${x.getFullYear()}${pad(x.getMonth() + 1)}${pad(x.getDate())}`; })();
+    const title = `${ev.kind === 'income' ? 'Receber' : 'Pagar'}: ${ev.name} — ${BRL.format(ev.amount)}`.replace(/[,;]/g, m => '\\' + m);
+    lines.push('BEGIN:VEVENT', `UID:${ev.key.replace(/:/g, '-')}@planner`, `DTSTAMP:${stamp}`, `DTSTART;VALUE=DATE:${d}`, `DTEND;VALUE=DATE:${next}`, `SUMMARY:${title}`,
+      'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${title}`, 'TRIGGER:-P2DT-9H', 'END:VALARM',
+      'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${title}`, 'TRIGGER:PT9H', 'END:VALARM', 'END:VEVENT');
+  }
+  lines.push('END:VCALENDAR');
+  download('vencimentos.ics', lines.join('\r\n'), 'text/calendar');
+  toast('Arquivo do Calendário gerado');
+}
+function importBackup() {
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.json,application/json';
+  inp.onchange = async () => {
+    try {
+      const data = JSON.parse(await inp.files[0].text());
+      if (!data || !Array.isArray(data.cards)) throw 0;
+      if (!confirm('Substituir os dados deste aparelho pelo backup?')) return;
+      state = Object.assign(blank(), data); save(); render(); toast('Backup restaurado');
+    } catch { alert('Arquivo de backup inválido.'); }
+  };
+  inp.click();
+}
+function loadDemo() {
+  if ((state.cards.length || state.recurring.length || state.entries.length) && !confirm('Isso substitui seus dados atuais por dados de exemplo. Continuar?')) return;
+  const t = todayStr(), ym = ymOf(t), d = n => mkDate(ym, n);
+  const c1 = uid(), c2 = uid();
+  state = Object.assign(blank(), {
+    profile: { name: state.profile.name || '', balance: 1850 },
+    cards: [
+      { id: c1, name: 'Platinum', last4: '6156', color: '#EC7000', closingDay: 30, dueDay: 7, limit: 4000 },
+      { id: c2, name: 'Multiplo Gold', last4: '8118', color: '#1E1B6E', closingDay: 25, dueDay: 2, limit: 800 },
+    ],
+    recurring: [
+      { id: uid(), kind: 'income', name: 'Salário', amount: 4200, day: 5, category: 'salario', start: ymAdd(ym, -3) },
+      { id: uid(), kind: 'expense', name: 'Aluguel', amount: 1300, day: 10, category: 'moradia', start: ymAdd(ym, -3) },
+      { id: uid(), kind: 'expense', name: 'Luz', amount: 180, day: 15, category: 'contas', start: ymAdd(ym, -3) },
+      { id: uid(), kind: 'expense', name: 'Internet', amount: 99.9, day: 20, category: 'telefone', start: ymAdd(ym, -3) },
+      { id: uid(), kind: 'expense', name: 'Academia', amount: 119.9, day: 12, category: 'saude', start: ymAdd(ym, -3) },
+    ],
+    entries: [
+      { id: uid(), kind: 'expense', name: 'Notebook', amount: 3600, date: mkDate(ymAdd(ym, -2), 14), cardId: c1, installments: 10, category: 'outros' },
+      { id: uid(), kind: 'expense', name: 'Mercado', amount: 412.35, date: d(3), cardId: c1, installments: 1, category: 'mercado' },
+      { id: uid(), kind: 'expense', name: 'Farmácia', amount: 71.98, date: d(11), cardId: c1, installments: 2, category: 'saude' },
+      { id: uid(), kind: 'expense', name: 'Netflix', amount: 44.9, date: d(8), cardId: c2, installments: 1, category: 'assinaturas' },
+      { id: uid(), kind: 'expense', name: 'Uber', amount: 32.5, date: d(6), cardId: c2, installments: 1, category: 'transporte' },
+      { id: uid(), kind: 'expense', name: 'Restaurante', amount: 128, date: d(9), cardId: c1, installments: 1, category: 'alimentacao' },
+      { id: uid(), kind: 'income', name: 'Freela design', amount: 650, date: d(Math.min(dim(ym), 22)), category: 'outros' },
+    ],
+  });
+  // marca como pagos os itens fixos que já passaram (sem mexer no saldo)
+  for (let m = ymAdd(ym, -3); m <= ym; m = ymAdd(m, 1)) for (const ev of eventsOf(m)) if (ev.date < t) state.paid[ev.key] = true;
+  save(); ui.tab = 'home'; render(); closeSheet(); toast('Exemplo carregado');
+}
+
+document.addEventListener('click', e => {
+  const tab = e.target.closest('[data-tab]');
+  if (tab) { ui.tab = tab.dataset.tab; closeSheet(); render(); window.scrollTo(0, 0); return; }
+  const chip = e.target.closest('[data-chip]');
+  if (chip) { const f = chip.closest('form'); f.querySelectorAll(`[data-chip="${chip.dataset.chip}"]`).forEach(b => b.classList.toggle('on', b === chip)); f.elements[chip.dataset.chip].value = chip.dataset.v; return; }
+  const seg = e.target.closest('[data-seg]');
+  if (seg) {
+    const f = seg.closest('form'); const data = Object.fromEntries(new FormData(f));
+    formRecurring({ ...data, kind: seg.dataset.v, category: undefined, amount: parseMoney(data.amount) || undefined, day: +data.day || undefined });
+    return;
+  }
+  const col = e.target.closest('[data-color]');
+  if (col) { const f = col.closest('form'); f.querySelectorAll('[data-color]').forEach(b => b.classList.toggle('on', b === col)); f.elements.color.value = col.dataset.color; return; }
+  const day = e.target.closest('[data-day]');
+  if (day) { ui.calSel = day.dataset.day; render(); return; }
+  const evb = e.target.closest('[data-ev]');
+  if (evb) { const ev = findEv(evb.dataset.ev); if (ev) sheetEvent(ev); return; }
+  if (e.target.closest('#fab')) { sheetNew(); return; }
+  const a = e.target.closest('[data-action]');
+  if (!a) return;
+  const ds = a.dataset;
+  switch (ds.action) {
+    case 'close-sheet': if (e.target === a || a.tagName === 'BUTTON') closeSheet(); break;
+    case 'toggle-hide': state.hidden = !state.hidden; save(); render(); break;
+    case 'new':
+      if (ds.kind === 'card') formCard();
+      else if (ds.kind === 'recurring') formRecurring();
+      else formEntry(ds.kind, {}, { date: ds.date, card: ds.card });
+      break;
+    case 'onboard': sheetName(); ui.onboard = 1; break;
+    case 'demo': loadDemo(); break;
+    case 'edit-balance': sheetBalance(); break;
+    case 'edit-name': sheetName(); break;
+    case 'go-pay': ui.tab = 'pay'; ui.payYm = ymOf(todayStr()); render(); break;
+    case 'go-cards': ui.tab = 'cards'; render(); break;
+    case 'cal-prev': ui.calYm = ymAdd(ui.calYm, -1); render(); break;
+    case 'cal-next': ui.calYm = ymAdd(ui.calYm, 1); render(); break;
+    case 'pay-ym': ui.payYm = ds.ym; render(); break;
+    case 'open-card': ui.tab = 'cards'; ui.cardIdx = +ds.i; ui.cardYm = null; render(); break;
+    case 'open-card-id': closeSheet(); ui.tab = 'cards'; ui.cardIdx = state.cards.findIndex(c => c.id === ds.id); ui.cardYm = ds.ym; render(); break;
+    case 'pick-card': ui.cardIdx = +ds.i; ui.cardYm = null; render(); break;
+    case 'inv-prev': ui.cardYm = ymAdd(ui.cardYm || openInvoiceYm(state.cards[ui.cardIdx]), -1); render(); break;
+    case 'inv-next': ui.cardYm = ymAdd(ui.cardYm || openInvoiceYm(state.cards[ui.cardIdx]), 1); render(); break;
+    case 'toggle-inv': case 'toggle-paid': {
+      const ev = findEv(ds.key); if (!ev) break;
+      setPaid(ev, !ev.paid); closeSheet(); render();
+      toast(ev.paid ? 'Desmarcado' : ev.kind === 'income' ? 'Recebido ✓' : 'Pago ✓'); break;
+    }
+    case 'edit-rec': formRecurring(state.recurring.find(r => r.id === ds.id)); break;
+    case 'edit-card': formCard(state.cards.find(c => c.id === ds.id)); break;
+    case 'edit-entry': { const en = state.entries.find(x => x.id === ds.id); if (en) formEntry(en.kind, en); break; }
+    case 'del-entry': if (confirm('Excluir este lançamento?')) { state.entries = state.entries.filter(x => x.id !== ds.id); delete state.paid['e:' + ds.id]; save(); closeSheet(); render(); } break;
+    case 'del-rec': if (confirm('Excluir esta conta fixa de todos os meses?')) { state.recurring = state.recurring.filter(x => x.id !== ds.id); save(); closeSheet(); render(); } break;
+    case 'del-card': if (confirm('Excluir o cartão e todas as compras dele?')) { state.cards = state.cards.filter(x => x.id !== ds.id); state.entries = state.entries.filter(x => x.cardId !== ds.id); ui.cardIdx = 0; save(); closeSheet(); render(); } break;
+    case 'ics': exportIcs(); break;
+    case 'export': download(`planner-backup-${todayStr()}.json`, JSON.stringify(state, null, 1), 'application/json'); toast('Backup gerado'); break;
+    case 'import': importBackup(); break;
+    case 'wipe': if (confirm('Apagar todos os dados deste aparelho? Isso não pode ser desfeito.')) { state = blank(); save(); render(); toast('Dados apagados'); } break;
+  }
+});
+
+document.addEventListener('change', e => {
+  if (e.target.matches('[data-toggle-inst]')) {
+    const inst = e.target.form.elements.installments;
+    inst.disabled = !e.target.value; if (!e.target.value) inst.value = '1';
+  }
+});
+
+document.addEventListener('submit', e => {
+  e.preventDefault();
+  const f = e.target, d = Object.fromEntries(new FormData(f)), type = f.dataset.form;
+  if (type === 'entry') {
+    const amount = parseMoney(d.amount); if (!amount) return alert('Informe um valor.');
+    const old = state.entries.find(x => x.id === d.id);
+    const en = { id: d.id || uid(), kind: d.kind, name: d.name.trim(), amount, date: d.date, category: d.category, cardId: d.cardId || null, installments: d.cardId ? +d.installments || 1 : 1 };
+    if (old) Object.assign(old, en);
+    else {
+      state.entries.push(en);
+      if (!en.cardId && en.date <= todayStr()) { // já aconteceu: entra como pago e ajusta o saldo
+        const ev = { key: 'e:' + en.id, kind: en.kind, amount: en.amount };
+        setPaid(ev, true);
+      }
+    }
+    save(); closeSheet(); render(); toast(en.cardId ? 'Compra adicionada à fatura' : 'Lançamento salvo');
+  } else if (type === 'recurring') {
+    const amount = parseMoney(d.amount); if (!amount) return alert('Informe um valor.');
+    const r = { id: d.id || uid(), kind: d.kind, name: d.name.trim(), amount, day: Math.min(31, Math.max(1, +d.day || 1)), category: d.category, start: d.start || ymOf(todayStr()), end: d.end || null };
+    const old = state.recurring.find(x => x.id === r.id);
+    old ? Object.assign(old, r) : state.recurring.push(r);
+    save(); closeSheet(); render(); toast('Conta fixa salva');
+  } else if (type === 'card') {
+    const c = { id: d.id || uid(), name: d.name.trim(), last4: d.last4.trim(), color: d.color, limit: parseMoney(d.limit), closingDay: Math.min(31, Math.max(1, +d.closingDay)), dueDay: Math.min(31, Math.max(1, +d.dueDay)) };
+    const old = state.cards.find(x => x.id === c.id);
+    old ? Object.assign(old, c) : state.cards.push(c);
+    if (!old) { ui.cardIdx = state.cards.length - 1; ui.cardYm = null; }
+    save(); closeSheet(); render(); toast('Cartão salvo');
+  } else if (type === 'override') {
+    state.overrides[d.key] = parseMoney(d.amount); save(); closeSheet(); render(); toast('Valor do mês atualizado');
+  } else if (type === 'balance') {
+    state.profile.balance = parseMoney(d.balance); save(); closeSheet(); render(); toast('Saldo atualizado');
+  } else if (type === 'name') {
+    state.profile.name = d.name.trim(); save(); closeSheet(); render();
+    if (ui.onboard) { ui.onboard = 0; sheetBalance(); }
+  }
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
+
+render();
+if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
