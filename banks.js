@@ -597,7 +597,13 @@ function sameInvoice(oldLines, newLines) {
   let hit = 0; for (const l of oldLines) { const k = txSig(l); if (pool[k]) { pool[k]--; hit++; } }
   return hit >= Math.max(2, Math.ceil(oldLines.length * 0.6)) || (oldLines.length === 1 && hit === 1 && newLines.length === 1);
 }
+function refundPaid(key) { // fatura marcada como paga à mão e depois excluída: devolve o valor ao saldo
+  const adj = (state.paidAdj || {})[key];
+  if (adj) { adjustBalance(-adj.amt, adj.acc); delete state.paidAdj[key]; }
+  delete state.paid[key];
+}
 function removeImportedInvoice(cardId, ym) {
+  refundPaid(`c:${cardId}:${ym}`);
   state.cardTx = state.cardTx.filter(t => !(t.cardId === cardId && t.ym === ym));
   delete state.invoices[`${cardId}:${ym}`];
   delete state.paid[`c:${cardId}:${ym}`];
