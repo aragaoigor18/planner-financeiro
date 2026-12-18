@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '15 · saldo devolvido ao excluir fatura';
+const APP_VERSION = '16 · novo menu, perfil, contas mensais e corridas';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -94,7 +94,7 @@ const CARD_COLORS = ['#EC7000', '#1E1B6E', '#2B2B2E', '#8A05BE', '#0B7A4B', '#B4
 
 // ================= Estado =================
 const blank = () => ({
-  v: 2, profile: { name: '', fullName: '', balance: 0 }, cards: [], recurring: [], entries: [], accounts: [], tx: [], catMemory: {}, cardTx: [], invoices: {}, skipInv: {}, paidAdj: {},
+  v: 2, profile: { name: '', fullName: '', balance: 0 }, cards: [], recurring: [], entries: [], accounts: [], tx: [], catMemory: {}, cardTx: [], invoices: {}, skipInv: {}, paidAdj: {}, rideWho: {}, rideCfg: {},
   paid: {}, overrides: {}, hidden: false,
 });
 let state = load();
@@ -123,11 +123,16 @@ function installmentsOf(e, c) {
 }
 function invoice(c, ym) {
   const items = [];
+  const impd = importedInvoiceItems(c, ym), pool = impd.filter(x => !x.proj).map(x => x.e);
   for (const e of state.entries) {
     if (e.cardId !== c.id) continue;
+    if (pool.length && (e.installments || 1) === 1) { // já veio na fatura importada?
+      const i = pool.findIndex(t => Math.abs(t.amount - e.amount) < 0.01 && Math.abs(toDate(t.date) - toDate(e.date)) <= 3 * 864e5);
+      if (i >= 0) { pool.splice(i, 1); continue; }
+    }
     for (const p of installmentsOf(e, c)) if (p.ym === ym) items.push({ e, p });
   }
-  items.push(...importedInvoiceItems(c, ym));
+  items.push(...impd);
   items.sort((a, b) => b.e.date.localeCompare(a.e.date));
   const imp = state.invoices[`${c.id}:${ym}`];
   const total = imp ? imp.total : Math.round(items.reduce((s, x) => s + x.p.amount, 0) * 100) / 100;
@@ -230,22 +235,30 @@ const findEv = key => {
 };
 
 // ================= Telas =================
+// Barra de baixo: Início · Extrato · (+) · Cartões · Menu. O resto fica no Menu (grade) e no Perfil (foto, canto superior esquerdo).
 const TABS = [
-  ['home', 'Início', 'home'], ['ext', 'Extrato', 'list'], ['cal', 'Calendário', 'calendar'],
-  ['pay', 'Pagamentos', 'barcode'], ['cards', 'Cartões', 'card'],
+  ['home', 'Início', 'home'], ['ext', 'Extrato', 'list'], ['add', 'Adicionar', 'plus'],
+  ['cards', 'Cartões', 'card'], ['menu', 'Menu', 'menu'],
 ];
+const MENU_TABS = ['menu', 'bills', 'rides', 'pay', 'cal'];
 function renderTabs() {
-  $('#tabbar').innerHTML = TABS.map(([k, l, i]) => `<button data-tab="${k}" class="${ui.tab === k ? 'on' : ''}"><span class="pill">${ic(i)}</span>${l}</button>`).join('');
-  $('#fab').innerHTML = ic('plus');
+  const cur = MENU_TABS.includes(ui.tab) ? 'menu' : ui.tab;
+  $('#tabbar').innerHTML = TABS.map(([k, l, i]) => k === 'add'
+    ? `<button data-action="add" class="plus" aria-label="Adicionar"><span class="pill">${ic(i)}</span><span class="lbl">${l}</span></button>`
+    : `<button data-tab="${k}" class="${cur === k ? 'on' : ''}"><span class="pill">${ic(i)}</span>${l}</button>`).join('');
 }
 function render() {
   renderTabs();
-  const v = { home: viewHome, ext: viewExt, cal: viewCal, pay: viewPay, cards: viewCards, menu: viewMenu }[ui.tab];
+  const v = { home: viewHome, ext: viewExt, cal: viewCal, pay: viewPay, cards: viewCards, menu: viewMenu, profile: viewProfile, bills: viewBills, rides: viewRides }[ui.tab] || viewHome;
   $('#view').innerHTML = v();
   if (ui.tab === 'cards') bindCardStrip();
 }
-function pageTitle(t) {
-  return `<div class="wrap page-title"><h1>${t}</h1><button class="icon-btn" data-action="toggle-hide" aria-label="Mostrar/ocultar valores">${ic(state.hidden ? 'eyeoff' : 'eye')}</button><button class="icon-btn" data-tab="menu" aria-label="Menu">${ic('menu')}</button></div>`;
+const initialsOf = () => (state.profile.name || 'Eu').split(/\s+/).map(s => s[0]).slice(0, 2).join('').toUpperCase();
+const avatarHtml = (cls = '') => state.profile.photo
+  ? `<span class="avatar ${cls}" style="background-image:url(${state.profile.photo})"></span>`
+  : `<span class="avatar ${cls}">${esc(initialsOf())}</span>`;
+function pageTitle(t, back) {
+  return `<div class="wrap page-title">${back ? `<button class="icon-btn" data-tab="${back}" aria-label="Voltar">${ic('left')}</button>` : `<button class="avatar-btn" data-tab="profile" aria-label="Perfil">${avatarHtml()}</button>`}<h1>${t}</h1><button class="icon-btn" data-action="toggle-hide" aria-label="Mostrar/ocultar valores">${ic(state.hidden ? 'eyeoff' : 'eye')}</button></div>`;
 }
 
 function viewHome() {
@@ -259,7 +272,6 @@ function viewHome() {
   const paid = evs.filter(e => e.paid && e.kind === 'expense');
   const sum = a => a.reduce((s, e) => s + e.amount, 0);
   const upcoming = [...late, ...toPay, ...eventsOf(ymAdd(ym, 1)).filter(e => !e.paid && e.kind === 'expense')].slice(0, 6);
-  const initials = (state.profile.name || 'Eu').split(/\s+/).map(s => s[0]).slice(0, 2).join('').toUpperCase();
   const empty = !state.cards.length && !state.recurring.length && !state.entries.length && !state.accounts.length;
 
   const cardsHtml = state.cards.length ? `<div class="cc-strip">${state.cards.map((c, i) => {
@@ -274,11 +286,10 @@ function viewHome() {
 
   return `
   <header class="header"><div class="wrap">
-    <div class="avatar">${esc(initials)}</div>
-    <div><h1>Olá, ${esc(name)}</h1><div class="sub">${dayLabel(t)}</div></div>
+    <button class="avatar-btn" data-tab="profile" aria-label="Perfil">${avatarHtml()}</button>
+    <button data-tab="profile" style="text-align:left"><h1>Olá, ${esc(name)}</h1><div class="sub">${dayLabel(t)}</div></button>
     <div class="spacer"></div>
     <button class="icon-btn" data-action="toggle-hide" aria-label="Mostrar/ocultar valores">${ic(state.hidden ? 'eyeoff' : 'eye')}</button>
-    <button class="icon-btn" data-tab="menu" aria-label="Menu">${ic('menu')}</button>
   </div></header>
   <div class="hero"><div class="wrap">
     <div class="cols">
@@ -472,8 +483,17 @@ function bindCardStrip() {
   if (el) s.scrollLeft = el.offsetLeft - (s.clientWidth - el.clientWidth) / 2;
 }
 
-function viewMenu() {
-  return `${pageTitle('Menu')}
+function viewProfile() {
+  const sc = typeof syncCfg === 'function' && syncCfg();
+  return `<div class="profile-top"><div class="wrap">
+    <div class="row"><button class="icon-btn" data-tab="home" aria-label="Voltar" style="color:#fff">${ic('left')}</button><span class="grow"></span></div>
+    <div class="profile-id">
+      <button class="avatar-btn big" data-action="photo" aria-label="Alterar foto">${avatarHtml('xl')}<span class="cam">${ic('camera')}</span></button>
+      <div class="profile-name">${esc(state.profile.name || 'Seu nome')}</div>
+      ${sc && sc.email ? `<div class="profile-mail">${esc(sc.email)}</div>` : ''}
+      <div class="profile-acts"><button data-action="photo">${state.profile.photo ? 'Trocar foto' : 'Colocar foto'}</button><button data-action="edit-name">Mudar nome</button>${state.profile.photo ? '<button data-action="photo-del">Remover foto</button>' : ''}</div>
+    </div>
+  </div></div>
   <div class="wrap"><div class="cols"><div>
     ${card(`
       ${linkRow('user', 'Meu nome', esc(state.profile.name || '—'), 'edit-name')}
@@ -499,10 +519,11 @@ function viewMenu() {
       ${linkRow('upload', 'Restaurar backup (importar)', '', 'import')}
       ${linkRow('sparkle', 'Carregar dados de exemplo', '', 'demo')}
       ${linkRow('trash', '<span class="neg">Apagar tudo</span>', '', 'wipe')}
-      <p class="small" style="line-height:1.5;margin:8px 0 0">Os dados ficam só neste aparelho. Para levar do Mac para o iPhone (ou vice-versa), faça backup e salve no iCloud Drive; no outro aparelho, use "Restaurar backup".</p>
+      <p class="small" style="line-height:1.5;margin:8px 0 0">Com a sua conta conectada, tudo é salvo sozinho e criptografado na nuvem. O backup em arquivo é uma cópia extra, se quiser.</p>
     `)}
     <div class="section-title">Instalar como app</div>
     ${card(`<p class="small" style="line-height:1.6;margin:0"><b>iPhone:</b> abra no Safari → botão Compartilhar → <b>Adicionar à Tela de Início</b>.<br><b>Mac:</b> no Safari → menu Arquivo → <b>Adicionar ao Dock</b>.</p>`)}
+    ${sc && sc.uid ? card(linkRow('close', '<span class="neg">Sair da conta</span>', '', 'logout')) : ''}
     <p class="small" style="text-align:center;margin-top:16px">Versão ${APP_VERSION}</p>
   </div></div></div>`;
 }
@@ -621,6 +642,8 @@ function sheetNew() {
     <button class="tile" data-action="new" data-kind="income">${ic('income')}<span>Receita</span></button>
     <button class="tile" data-action="new" data-kind="recurring">${ic('repeat')}<span>Conta fixa</span></button>
     <button class="tile" data-action="new" data-kind="card">${ic('card')}<span>Cartão de crédito</span></button>
+    <button class="tile" data-action="ride-new">${ic('car')}<span>Corrida Uber/99</span></button>
+    <button class="tile" data-action="import">${ic('upload')}<span>Importar extrato</span></button>
   </div>`);
 }
 
@@ -694,6 +717,7 @@ function loadDemo() {
 document.addEventListener('click', e => {
   const tab = e.target.closest('[data-tab]');
   if (tab) { ui.tab = tab.dataset.tab; closeSheet(); render(); window.scrollTo(0, 0); return; }
+  if (e.target.closest('[data-action="add"]')) { sheetNew(); return; }
   const chip = e.target.closest('[data-chip]');
   if (chip) { const f = chip.closest('form'); f.querySelectorAll(`[data-chip="${chip.dataset.chip}"]`).forEach(b => b.classList.toggle('on', b === chip)); f.elements[chip.dataset.chip].value = chip.dataset.v; return; }
   const seg = e.target.closest('[data-seg]');
@@ -726,7 +750,7 @@ document.addEventListener('click', e => {
       break;
     case 'onboard': sheetName(); ui.onboard = 1; break;
     case 'demo': loadDemo(); break;
-    case 'edit-balance': hasAccounts() ? (ui.tab = 'menu', render()) : sheetBalance(); break;
+    case 'edit-balance': hasAccounts() ? (ui.tab = 'profile', render()) : sheetBalance(); break;
     case 'edit-fullname': openSheet(`${sheetHead('Nome completo')}<form data-form="fullname">${field('Como aparece nos extratos', `<input name="fullName" value="${esc(state.profile.fullName || '')}">`)}<p class="small" style="margin:0 2px 12px">Usado para reconhecer Pix e transferências entre as suas próprias contas.</p><div class="btns"><button class="btn primary">Salvar</button></div></form>`); break;
     case 'new-acc': formAccount(); break;
     case 'edit-acc': formAccount(state.accounts.find(a => a.id === ds.id)); break;
@@ -859,5 +883,10 @@ document.addEventListener('submit', e => {
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
 
-document.addEventListener('DOMContentLoaded', () => (typeof cleanupState === 'function' && cleanupState(), 0) || typeof lockGate === 'function' ? lockGate(() => render()) : render());
+document.addEventListener('DOMContentLoaded', () => {
+  if (typeof cleanupState === 'function') cleanupState();
+  if (typeof rideFromLink === 'function') rideFromLink(); // atalho do iPhone: registra a corrida antes de pedir PIN
+  const go = () => typeof lockGate === 'function' ? lockGate(() => render()) : render();
+  typeof authGate === 'function' ? authGate(go) : go(); // sem conta conectada: tela de login primeiro
+});
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});

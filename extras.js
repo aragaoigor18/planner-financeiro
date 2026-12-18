@@ -1,0 +1,270 @@
+'use strict';
+/* Versão 16: Menu em grade (estilo Itaú), Perfil com foto, Contas mensais e Corridas Uber/99. */
+
+P.camera = '<path d="M4 8h3l1.5-2.5h7L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="3.5"/>';
+P.receipt = '<path d="M6 3h12v18l-2-1.4-2 1.4-2-1.4-2 1.4-2-1.4L6 21Z"/><path d="M9 8h6M9 11.5h6M9 15h4"/>';
+P.search = '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>';
+P.bell = '<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15Z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>';
+P.people = '<circle cx="9" cy="8" r="3.2"/><path d="M3 20c.7-3.4 3.2-5 6-5s5.3 1.6 6 5"/><circle cx="17" cy="9" r="2.6"/><path d="M16 14.6c2.4.1 4.3 1.6 5 4.4"/>';
+
+// ================= Menu (grade) =================
+const MENU_ITEMS = [
+  ['bills', 'Contas mensais', 'receipt', 'luz água internet aluguel conta fixa'],
+  ['pay', 'Pagamentos', 'barcode', 'vencidos a vencer pagos boleto'],
+  ['cal', 'Calendário', 'calendar', 'agenda dia saldo previsto'],
+  ['rides', 'Corridas Uber e 99', 'car', 'uber 99 corrida transporte'],
+  ['cards', 'Cartões', 'card', 'fatura crédito limite'],
+  ['@accounts', 'Contas bancárias', 'bank', 'itaú santander mercado pago saldo'],
+  ['@import', 'Importar extrato ou fatura', 'upload', 'pdf planilha ofx'],
+  ['@ics', 'Lembretes no Calendário', 'bell', 'notificação alerta ics'],
+  ['profile', 'Perfil e ajustes', 'user', 'foto nome senha pin face id sincronização backup sair'],
+];
+function viewMenu() {
+  return `<div class="wrap menu-page">
+    <div class="row" style="gap:12px"><button class="avatar-btn" data-tab="profile" aria-label="Perfil">${avatarHtml()}</button>
+    <label class="search grow">${ic('search')}<input id="menu-q" type="search" placeholder="O que você procura?" autocomplete="off"></label></div>
+    <div class="tiles menu-tiles">${MENU_ITEMS.map(([k, l, i, kw]) => `<button class="tile" ${k[0] === '@' ? `data-action="menu-${k.slice(1)}"` : `data-tab="${k}"`} data-kw="${esc((l + ' ' + kw).toLowerCase())}">${ic(i)}<span>${l}</span></button>`).join('')}</div>
+    <div class="empty" id="menu-none" hidden>Nada encontrado.</div>
+  </div>`;
+}
+document.addEventListener('input', e => {
+  if (e.target.id !== 'menu-q') return;
+  const q = norm(e.target.value);
+  let n = 0;
+  document.querySelectorAll('.menu-tiles .tile').forEach(t => { const ok = !q || norm(t.dataset.kw).includes(q); t.hidden = !ok; n += ok; });
+  $('#menu-none').hidden = n > 0;
+});
+function sheetAccounts() {
+  openSheet(`${sheetHead('Contas bancárias')}
+    ${card(`${state.accounts.map(accountTile).join('') || '<div class="empty">Nenhuma conta cadastrada.</div>'}`)}
+    <div class="btns"><button class="btn outline" data-action="new-acc">+ Adicionar conta</button><button class="btn primary" data-action="import">Importar extrato</button></div>`);
+}
+
+// ================= Foto de perfil =================
+function pickPhoto() {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = 'image/*';
+  inp.onchange = async () => {
+    const f = inp.files[0]; if (!f) return;
+    try {
+      const img = await new Promise((ok, err) => { const i = new Image(); i.onload = () => ok(i); i.onerror = err; i.src = URL.createObjectURL(f); });
+      const S = 320, c = document.createElement('canvas'); c.width = c.height = S;
+      const s = Math.min(img.naturalWidth, img.naturalHeight); // recorta no centro, quadrado
+      c.getContext('2d').drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 2, s, s, 0, 0, S, S);
+      state.profile.photo = c.toDataURL('image/jpeg', 0.82);
+      save(); render(); toast('Foto atualizada');
+    } catch { alert('Não consegui abrir essa imagem. Tente outra foto.'); }
+  };
+  inp.click();
+}
+
+// ================= Contas mensais =================
+const BILL_PRESETS = [
+  ['Luz', 'contas'], ['Água', 'contas'], ['Gás', 'contas'], ['Internet', 'telefone'], ['Celular', 'telefone'],
+  ['Aluguel', 'moradia'], ['Condomínio', 'moradia'], ['Streaming', 'assinaturas'],
+];
+function viewBills() {
+  const ym = ui.billYm || (ui.billYm = ymOf(todayStr()));
+  const evs = eventsOf(ym).filter(e => e.kind === 'expense');
+  const bills = evs.filter(e => e.type === 'recurring'), cards = evs.filter(e => e.type === 'card');
+  const all = [...bills, ...cards], tot = round2(all.reduce((s, e) => s + e.amount, 0));
+  const done = round2(all.filter(e => e.paid).reduce((s, e) => s + e.amount, 0));
+  const have = new Set(state.recurring.map(r => norm(r.name)));
+  const presets = BILL_PRESETS.filter(([n]) => !have.has(norm(n)));
+  return `${pageTitle('Contas mensais', 'menu')}
+  <div class="wrap"><div class="cols"><div>
+    ${card(`<div class="monthnav"><button class="icon-btn" data-action="bill-prev">${ic('left')}</button><h2>${monthYear(ym)}</h2><button class="icon-btn" data-action="bill-next">${ic('right')}</button></div>
+      <div class="label">Total do mês</div><div class="big">${money(tot)}</div>
+      <div class="bar"><i style="width:${tot ? Math.min(100, done / tot * 100) : 0}%;background:var(--green)"></i></div>
+      <div class="row" style="margin-top:10px"><span class="grow small">Pago</span><b class="pos">${money(done)}</b></div>
+      <div class="row" style="margin-top:6px"><span class="grow small">Falta pagar</span><b>${money(round2(tot - done))}</b></div>`)}
+    <div class="section-title">Contas da casa</div>
+    ${card(bills.length ? bills.map(e => itemRow(e, { sub: 'Todo dia ' + dayOf(e.date) })).join('') : `<div class="empty">Cadastre luz, água, internet e as outras contas do mês. Elas se repetem sozinhas todo mês.</div>`)}
+    <div class="btns" style="margin-top:0"><button class="btn primary" data-action="bill-new">+ Adicionar conta mensal</button></div>
+    ${presets.length ? `<div class="small" style="margin:14px 2px 6px">Atalhos</div><div class="chips">${presets.map(([n, c]) => `<button class="chip" data-action="bill-preset" data-name="${n}" data-cat="${c}">${ic(CATS[c].icon)}${n}</button>`).join('')}</div>` : ''}
+    <p class="small" style="line-height:1.5;margin:6px 2px 0">Conta que muda de valor (luz, água)? Toque nela e use <b>Valor só neste mês</b>.</p>
+  </div><div>
+    <div class="section-title" style="margin-top:14px">Cartões de crédito <span class="badge" style="vertical-align:middle">automático</span></div>
+    ${card(cards.length ? cards.map(e => itemRow(e)).join('') : `<div class="empty">Nenhuma fatura vence em ${monthLabel(ym)}.</div>`)}
+    <p class="small" style="line-height:1.5;margin:0 2px">As faturas vêm da aba Cartões: compras lançadas e faturas importadas entram aqui sozinhas.</p>
+  </div></div></div>`;
+}
+
+// ================= Corridas Uber / 99 =================
+const RIDE_RE = /\buber\b|^uber|\b99\s*(app|pop|tecnologia|tec|taxi|corrida)|^99\s*\*|99app|\*99\b/;
+const isRideName = n => { const t = norm(n); return RIDE_RE.test(t) && !/eats/.test(t); };
+const rideApp = n => /99/.test(norm(n)) && !/uber/.test(norm(n)) ? '99' : 'uber';
+const ridePartner = () => (state.rideCfg && state.rideCfg.partner) || 'Esposa';
+const whoLabel = w => w === 'eu' ? (state.profile.name || 'Eu') : w === 'esposa' ? ridePartner() : 'Quem?';
+function rideCard() {
+  const id = state.rideCfg && state.rideCfg.cardId;
+  return state.cards.find(c => c.id === id) || state.cards.find(c => /multi/i.test(c.name)) || null;
+}
+// Junta corridas lançadas à mão/atalho com as que vieram nas faturas importadas (sem contar duas vezes)
+function ridesOf(ym) {
+  const imp = state.cardTx.filter(t => isRideName(t.name) && t.amount > 0 && (!ym || ymOf(t.date) === ym))
+    .map(t => ({ id: t.id, src: 'imp', date: t.date, amount: t.amount, app: rideApp(t.name), who: (state.rideWho || {})[t.id] || '', name: t.name, cardId: t.cardId }));
+  const man = state.entries.filter(e => e.ride && (!ym || ymOf(e.date) === ym))
+    .map(e => ({ id: e.id, src: 'man', date: e.date, amount: e.amount, app: e.ride.app, who: e.ride.who, name: e.name, cardId: e.cardId }));
+  const out = [...imp];
+  for (const m of man) {
+    const hit = imp.find(t => !t.used && Math.abs(t.amount - m.amount) < 0.01 && Math.abs(toDate(t.date) - toDate(m.date)) <= 3 * 864e5);
+    if (hit) { hit.used = true; if (!hit.who) hit.who = m.who; hit.man = m.id; continue; }
+    out.push(m);
+  }
+  return out.sort((a, b) => b.date.localeCompare(a.date));
+}
+function viewRides() {
+  const ym = ui.rideYm || (ui.rideYm = ymOf(todayStr()));
+  const list = ridesOf(ym), tot = round2(list.reduce((s, r) => s + r.amount, 0));
+  const by = k => { const m = {}; for (const r of list) m[r[k] || ''] = round2((m[r[k] || ''] || 0) + r.amount); return m; };
+  const who = by('who'), app = by('app'), rc = rideCard();
+  const bar = (label, v) => `<div class="row" style="margin-top:10px"><span class="grow small">${label}</span><b>${money(v || 0)}</b></div><div class="bar"><i style="width:${tot ? (v || 0) / tot * 100 : 0}%"></i></div>`;
+  const groups = {}; for (const r of list) (groups[r.date] ||= []).push(r);
+  return `${pageTitle('Corridas Uber e 99', 'menu')}
+  <div class="wrap"><div class="cols"><div>
+    ${card(`<div class="monthnav"><button class="icon-btn" data-action="ride-prev">${ic('left')}</button><h2>${monthYear(ym)}</h2><button class="icon-btn" data-action="ride-next">${ic('right')}</button></div>
+      <div class="label">${list.length} corrida${list.length === 1 ? '' : 's'} no mês</div><div class="big">${money(tot)}</div>
+      ${bar(esc(whoLabel('eu')), who.eu)}${bar(esc(ridePartner()), who.esposa)}${who[''] ? bar('Sem dono definido', who['']) : ''}
+      <div class="sep"></div>
+      <div class="row"><span class="grow small">Uber</span><b>${money(app.uber || 0)}</b></div>
+      <div class="row" style="margin-top:6px"><span class="grow small">99</span><b>${money(app['99'] || 0)}</b></div>`)}
+    <div class="btns" style="margin-top:0"><button class="btn primary" data-action="ride-new">+ Registrar corrida</button></div>
+    <div class="section-title">Ajustes</div>
+    ${card(`${linkRow('card', 'Cartão das corridas', rc ? esc(rc.name) : 'Escolher', 'ride-cfg')}
+      ${linkRow('people', 'Nome da outra pessoa', esc(ridePartner()), 'ride-cfg')}
+      ${linkRow('phone', 'Registrar sozinho pelo iPhone', '', 'ride-help')}`)}
+  </div><div>
+    <div class="section-title" style="margin-top:14px">Corridas</div>
+    ${card(list.length ? Object.entries(groups).map(([d, rs]) => `<div class="small strong" style="color:var(--text);margin-top:8px">${dayLabel(d)}</div>${rs.map(r => `
+      <button class="item" data-action="ride-open" data-id="${r.id}" data-src="${r.src}">
+        <div class="ic">${ic('car')}</div>
+        <div class="grow"><div class="t">${r.app === '99' ? '99' : 'Uber'} · ${esc(whoLabel(r.who))}</div><div class="s">${r.src === 'imp' ? 'Da fatura importada' : 'Lançada no app'}${r.who ? '' : ' · <span class="badge soon">toque para dizer quem</span>'}</div></div>
+        <div class="v">${money(r.amount)}</div></button>`).join('')}`).join('')
+      : `<div class="empty">Nenhuma corrida em ${monthLabel(ym)}. Registre aqui ou importe a fatura do cartão${rc ? ' ' + esc(rc.name) : ''}: as corridas Uber e 99 aparecem sozinhas.</div>`)}
+  </div></div></div>`;
+}
+function formRide(r = {}) {
+  const rc = rideCard(), app = r.app || 'uber', who = r.who || 'eu';
+  const sel = r.id ? (r.cardId || '') : (rc ? rc.id : '');
+  openSheet(`${sheetHead(r.id ? 'Editar corrida' : 'Registrar corrida')}
+  <form data-form="ride"><input type="hidden" name="id" value="${r.id || ''}">
+    <div class="seg" style="margin-bottom:10px"><button type="button" class="${app === 'uber' ? 'on' : ''}" data-rseg="app" data-v="uber">Uber</button><button type="button" class="${app === '99' ? 'on' : ''}" data-rseg="app" data-v="99">99</button></div>
+    <input type="hidden" name="app" value="${app}">
+    <div class="seg" style="margin-bottom:12px"><button type="button" class="${who === 'eu' ? 'on' : ''}" data-rseg="who" data-v="eu">${esc(whoLabel('eu'))}</button><button type="button" class="${who === 'esposa' ? 'on' : ''}" data-rseg="who" data-v="esposa">${esc(ridePartner())}</button></div>
+    <input type="hidden" name="who" value="${who}">
+    <div class="fields2">
+      ${field('Valor', `<input name="amount" inputmode="decimal" required placeholder="0,00" value="${fmtInput(r.amount)}">`)}
+      ${field('Data', `<input name="date" type="date" required value="${r.date || todayStr()}">`)}
+    </div>
+    ${field('Pago com', `<select name="cardId">${state.cards.map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>Crédito ${esc(c.name)}</option>`).join('')}<option value="" ${sel ? '' : 'selected'}>Débito, Pix ou dinheiro</option></select>`)}
+    <div class="btns">${r.id ? `<button type="button" class="btn danger" data-action="ride-del" data-id="${r.id}">Excluir</button>` : ''}<button class="btn primary">Salvar</button></div>
+  </form>`);
+}
+function sheetRideWho(t) {
+  openSheet(`${sheetHead(`${t.app === '99' ? '99' : 'Uber'} · ${money(t.amount)}`)}
+    <p class="small" style="margin:0 2px 12px">${dayLabel(t.date)} · veio na fatura importada (${esc(t.name)})</p>
+    <div class="small" style="margin:0 2px 6px">De quem foi esta corrida?</div>
+    <div class="tiles"><button class="tile" data-action="ride-who" data-id="${t.id}" data-v="eu">${ic('user')}<span>${esc(whoLabel('eu'))}</span></button><button class="tile" data-action="ride-who" data-id="${t.id}" data-v="esposa">${ic('heart')}<span>${esc(ridePartner())}</span></button></div>`);
+}
+function sheetRideCfg() {
+  const rc = rideCard();
+  openSheet(`${sheetHead('Ajustes das corridas')}
+    <form data-form="ridecfg">
+      ${field('Cartão usado no Uber e na 99', `<select name="cardId">${state.cards.map(c => `<option value="${c.id}" ${rc && c.id === rc.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('') || '<option value="">Cadastre um cartão primeiro</option>'}</select>`)}
+      ${field('Nome da outra pessoa', `<input name="partner" value="${esc(ridePartner())}">`)}
+      <div class="btns"><button class="btn primary">Salvar</button></div>
+    </form>`);
+}
+function sheetRideHelp() {
+  const base = location.origin + location.pathname;
+  openSheet(`${sheetHead('Registrar corridas sozinho')}
+    <div class="card" style="margin-top:0"><div class="strong">1. Pela fatura (já funciona)</div>
+      <p class="small" style="line-height:1.55;margin:6px 0 0">Importe a fatura do cartão das corridas todo mês: o app encontra sozinho cada Uber e 99. Você só toca na corrida para dizer se foi sua ou da ${esc(ridePartner())}.</p></div>
+    <div class="card"><div class="strong">2. Na hora da corrida, com o Atalhos do iPhone</div>
+      <p class="small" style="line-height:1.55;margin:6px 0 0">Funciona quando o Uber/99 está configurado para pagar com <b>Apple Pay</b> usando o cartão das corridas.</p>
+      <ol class="small" style="line-height:1.6;padding-left:18px;margin:8px 0 0">
+        <li>Abra o app <b>Atalhos</b> → <b>Automação</b> → <b>+</b> → <b>Transação</b>.</li>
+        <li>Escolha o cartão das corridas e, em Comerciante, adicione <b>Uber</b> e <b>99</b>. Marque <b>Executar Imediatamente</b>.</li>
+        <li>Ação: <b>Abrir URLs</b> com o endereço abaixo, trocando VALOR pela variável <b>Valor</b> e APP pela variável <b>Comerciante</b>:</li>
+      </ol>
+      <div class="codebox">${esc(base)}?corrida=VALOR&amp;app=APP&amp;quem=eu</div>
+      <button class="btn outline" style="width:100%;margin-top:10px" data-action="ride-copy" data-url="${esc(base)}?corrida=VALOR&app=APP&quem=eu">Copiar endereço</button>
+      <p class="small" style="line-height:1.55;margin:8px 0 0">No iPhone da ${esc(ridePartner())}, use <b>quem=esposa</b>. O link abre no Safari: entre uma vez com a sua conta lá também, e a corrida vai sozinha para o app.</p></div>
+    <div class="card"><div class="strong">Por que não conectar direto na conta do Uber?</div>
+      <p class="small" style="line-height:1.55;margin:6px 0 0">Uber e 99 não oferecem acesso ao histórico de corridas para apps pessoais. Por isso o caminho é o pagamento (fatura ou Apple Pay).</p></div>`);
+}
+// Link do atalho: ?corrida=23,50&app=Uber&quem=eu → registra a corrida (mesmo com o app bloqueado)
+function rideFromLink() {
+  const q = new URLSearchParams(location.search);
+  if (!q.has('corrida')) return;
+  const amount = parseMoney(q.get('corrida') || '');
+  history.replaceState(null, '', location.pathname);
+  if (!amount) return;
+  const rc = rideCard(), app = /99/.test(q.get('app') || '') ? '99' : 'uber', who = /esp|ela|2/.test(norm(q.get('quem') || '')) ? 'esposa' : 'eu';
+  addRide({ amount, app, who, date: todayStr(), cardId: rc ? rc.id : '' });
+  ui.rideToast = `Corrida ${app === '99' ? '99' : 'Uber'} de ${money(amount)} registrada ✓`;
+  setTimeout(() => { if (ui.rideToast) { toast(ui.rideToast); ui.rideToast = null; } }, 600);
+}
+function addRide(r) {
+  const en = { id: r.id || uid(), kind: 'expense', name: r.app === '99' ? '99' : 'Uber', amount: r.amount, date: r.date, category: 'transporte', cardId: r.cardId || null, accountId: null, installments: 1, ride: { app: r.app, who: r.who } };
+  const old = state.entries.find(x => x.id === en.id);
+  if (old) Object.assign(old, en);
+  else {
+    state.entries.push(en);
+    if (!en.cardId && en.date <= todayStr()) setPaid({ key: 'e:' + en.id, kind: 'expense', amount: en.amount, accountId: null }, true);
+  }
+  save();
+  return en;
+}
+
+// ================= Ações =================
+document.addEventListener('click', e => {
+  const rs = e.target.closest('[data-rseg]');
+  if (rs) { const f = rs.closest('form'); f.querySelectorAll(`[data-rseg="${rs.dataset.rseg}"]`).forEach(b => b.classList.toggle('on', b === rs)); f.elements[rs.dataset.rseg].value = rs.dataset.v; return; }
+  const a = e.target.closest('[data-action]'); if (!a) return;
+  const ds = a.dataset, act = ds.action;
+  const handlers = {
+    'menu-accounts': sheetAccounts,
+    'menu-import': () => sheetImport(''),
+    'menu-ics': () => exportIcs(),
+    'photo': pickPhoto,
+    'photo-del': () => { if (confirm('Remover a foto do perfil?')) { delete state.profile.photo; save(); render(); } },
+    'bill-prev': () => { ui.billYm = ymAdd(ui.billYm, -1); render(); },
+    'bill-next': () => { ui.billYm = ymAdd(ui.billYm, 1); render(); },
+    'bill-new': () => formRecurring({ kind: 'expense', category: 'contas' }),
+    'bill-preset': () => formRecurring({ kind: 'expense', name: ds.name, category: ds.cat }),
+    'ride-prev': () => { ui.rideYm = ymAdd(ui.rideYm, -1); render(); },
+    'ride-next': () => { ui.rideYm = ymAdd(ui.rideYm, 1); render(); },
+    'ride-new': () => formRide(),
+    'ride-cfg': sheetRideCfg,
+    'ride-help': sheetRideHelp,
+    'ride-copy': () => { navigator.clipboard && navigator.clipboard.writeText(ds.url).then(() => toast('Endereço copiado'), () => toast('Não deu para copiar')); },
+    'ride-open': () => {
+      const r = ridesOf(null).find(x => x.id === ds.id);
+      if (!r) return;
+      if (r.src === 'imp') sheetRideWho(r); else formRide(r);
+    },
+    'ride-who': () => {
+      (state.rideWho ||= {})[ds.id] = ds.v;
+      const r = ridesOf(null).find(x => x.id === ds.id); // corrida lançada à mão que casou com esta: acompanha
+      if (r && r.man) { const en = state.entries.find(x => x.id === r.man); if (en && en.ride) en.ride.who = ds.v; }
+      save(); closeSheet(); render();
+    },
+    'ride-del': () => { if (confirm('Excluir esta corrida?')) { state.entries = state.entries.filter(x => x.id !== ds.id); delete state.paid['e:' + ds.id]; save(); closeSheet(); render(); } },
+  };
+  if (handlers[act]) { e.stopImmediatePropagation(); handlers[act](); }
+}, true);
+document.addEventListener('submit', e => {
+  const f = e.target, type = f.dataset && f.dataset.form;
+  if (type !== 'ride' && type !== 'ridecfg') return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  const d = Object.fromEntries(new FormData(f));
+  if (type === 'ridecfg') {
+    state.rideCfg = { ...(state.rideCfg || {}), cardId: d.cardId || null, partner: (d.partner || '').trim() || 'Esposa' };
+    save(); closeSheet(); render(); return toast('Ajustes salvos');
+  }
+  const amount = parseMoney(d.amount); if (!amount) return alert('Informe o valor da corrida.');
+  addRide({ id: d.id || null, amount, app: d.app, who: d.who, date: d.date, cardId: d.cardId });
+  closeSheet(); render(); toast('Corrida registrada');
+}, true);

@@ -96,7 +96,9 @@ async function lockKey(k) {
   const c = lockCfg();
   if (k === 'bio') return tryBio();
   if (k === 'forgot') {
-    if (confirm('Sem o PIN, a única forma de entrar é apagar os dados deste aparelho (você pode restaurar um backup depois). Apagar tudo?')
+    const logged = typeof syncCfg === 'function' && syncCfg() && syncCfg().uid;
+    if (logged ? confirm('Para criar outro PIN, saia e entre de novo com a sua conta. Seus dados estão salvos na nuvem e voltam ao entrar. Continuar?')
+      : confirm('Sem o PIN, a única forma de entrar é apagar os dados deste aparelho (você pode restaurar um backup depois). Apagar tudo?')
       && confirm('Tem certeza? Isso não pode ser desfeito.')) {
       localStorage.removeItem(STORE); localStorage.removeItem('planner.sync'); saveLockCfg(null); location.reload();
     }
@@ -142,7 +144,7 @@ async function securitySection() {
     : `${linkRow('lock', 'Bloqueio com PIN', '<span class="pos">Ativado</span>', 'lock-change')}
       ${bio ? linkRow('faceid', 'Face ID / Touch ID', c.cred ? '<span class="pos">Ativado</span>' : 'Desativado', 'lock-bio') : ''}
       ${linkRow('lock', 'Bloquear agora', '', 'lock-now')}
-      ${linkRow('close', '<span class="neg">Desativar bloqueio</span>', '', 'lock-off')}`);
+`);
 }
 function pinForm(kind) {
   const title = { setup: 'Criar PIN', change: 'Alterar PIN', off: 'Desativar bloqueio' }[kind];
@@ -188,8 +190,65 @@ document.addEventListener('click', e => {
 // a tela só é desenhada com o app desbloqueado; o Menu ganha a seção Segurança
 const _render = render;
 render = function () {
-  if (lk.locked) return;
+  if (lk.locked || ui.gate) return;
   _render();
   const slot = $('#sec-slot');
   if (slot) securitySection().then(h => { const s2 = $('#sec-slot'); if (s2) s2.innerHTML = h; });
 };
+
+// ---------- Criar PIN depois do login (obrigatório: daí em diante entra só com PIN ou Face ID) ----------
+const pc = { a: '', b: '', stage: 'a', onOk: null, bio: false };
+const PIN_LEN = 6;
+function createPinHtml() {
+  if (pc.stage === 'bio') return `<div class="lock-top"><div class="lock-brand">${ic('lock')}<span>Planner</span></div>
+      <div class="lock-user"><div class="avatar">${ic('faceid')}</div><div><div class="lock-name">Entrar com Face ID?</div><div class="lock-sub">Mais rápido que digitar o PIN</div></div></div></div>
+    <div class="lock-mid" style="padding:26px 24px;align-items:stretch;justify-content:flex-start;gap:12px">
+      <p class="small" style="font-size:14px;line-height:1.5;margin:0">Use Face ID (iPhone) ou Touch ID (Mac) para abrir o app. O PIN continua valendo como reserva.</p>
+      <button class="btn primary" style="flex:none" data-lkc="bio-yes">Ativar Face ID / Touch ID</button>
+      <button class="btn ghost" style="flex:none" data-lkc="bio-no">Agora não</button>
+    </div>`;
+  const cur = pc.stage === 'a' ? pc.a : pc.b;
+  const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', 'del'];
+  return `<div class="lock-top"><div class="lock-brand">${ic('lock')}<span>Planner</span></div>
+      <div class="lock-user"><div class="avatar">${ic('lock')}</div><div><div class="lock-name">${pc.stage === 'a' ? 'Crie seu PIN' : 'Repita o PIN'}</div><div class="lock-sub">${pc.stage === 'a' ? `${PIN_LEN} números para abrir o app neste aparelho` : 'Para confirmar'}</div></div></div></div>
+    <div class="lock-mid"><div class="lock-dots" id="pc-dots">${Array.from({ length: PIN_LEN }, (_, i) => `<i class="${i < cur.length ? 'on' : ''}"></i>`).join('')}</div><div class="lock-msg" id="pc-msg">${pc.msg || ''}</div></div>
+    <div class="lock-pad">${keys.map(k => k === '' ? '<span></span>' : k === 'del' ? `<button data-lkc="del" aria-label="Apagar">${ic('backspace')}</button>` : `<button data-lkc="${k}">${k}</button>`).join('')}</div>
+    <p class="small" style="text-align:center;margin:0 24px calc(env(safe-area-inset-bottom) + 18px);line-height:1.5">Não existe recuperação de PIN. Se esquecer, é só sair e entrar de novo com a sua conta.</p>`;
+}
+function createPinScreen(onOk) {
+  ui.gate = true; Object.assign(pc, { a: '', b: '', stage: 'a', onOk, msg: '' });
+  $('#view').innerHTML = ''; closeSheet();
+  let el = $('#pincreate');
+  if (!el) { el = document.createElement('div'); el.id = 'pincreate'; el.className = 'lock'; document.body.appendChild(el); }
+  el.innerHTML = createPinHtml();
+}
+function pinCreateDone() {
+  const el = $('#pincreate'); if (el) el.remove();
+  ui.gate = false; const cb = pc.onOk; pc.onOk = null; cb ? cb() : render();
+}
+async function pinCreateKey(k) {
+  const el = $('#pincreate'); if (!el) return;
+  if (k === 'bio-yes') { try { await bioEnroll(); toast('Face ID / Touch ID ativado'); } catch { toast('Não foi possível ativar agora. Dá para ativar depois no Perfil.'); } return pinCreateDone(); }
+  if (k === 'bio-no') return pinCreateDone();
+  const key = pc.stage === 'a' ? 'a' : 'b';
+  if (k === 'del') pc[key] = pc[key].slice(0, -1);
+  else if (pc[key].length < PIN_LEN) pc[key] += k;
+  pc.msg = '';
+  if (pc[key].length === PIN_LEN) {
+    if (key === 'a') pc.stage = 'b';
+    else if (pc.a !== pc.b) { Object.assign(pc, { a: '', b: '', stage: 'a', msg: 'Os PINs não são iguais. Tente de novo.' }); }
+    else {
+      await setPin(pc.a);
+      if (await bioAvailable()) { pc.stage = 'bio'; } else { toast('PIN criado ✓'); return pinCreateDone(); }
+    }
+  }
+  el.innerHTML = createPinHtml();
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-lkc]');
+  if (b) { e.stopImmediatePropagation(); pinCreateKey(b.dataset.lkc); }
+}, true);
+document.addEventListener('keydown', e => {
+  if (!$('#pincreate') || pc.stage === 'bio') return;
+  if (/^\d$/.test(e.key)) pinCreateKey(e.key); else if (e.key === 'Backspace') pinCreateKey('del');
+});
