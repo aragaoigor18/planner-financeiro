@@ -67,6 +67,15 @@ function viewBills() {
   const ym = ui.billYm || (ui.billYm = ymOf(todayStr()));
   const evs = eventsOf(ym).filter(e => e.kind === 'expense');
   const bills = evs.filter(e => e.type === 'recurring'), cards = evs.filter(e => e.type === 'card');
+  // cartão sem fatura neste mês: mostra a próxima fatura em aberto (não entra no total do mês)
+  const next = [];
+  for (const c of state.cards) {
+    if (cards.some(e => e.ref === c.id)) continue;
+    for (let k = 1; k <= 3; k++) {
+      const ev = eventsOf(ymAdd(ym, k)).find(e => e.type === 'card' && e.ref === c.id);
+      if (ev) { next.push(ev); break; }
+    }
+  }
   const all = [...bills, ...cards], tot = round2(all.reduce((s, e) => s + e.amount, 0));
   const done = round2(all.filter(e => e.paid).reduce((s, e) => s + e.amount, 0));
   const have = new Set(state.recurring.map(r => norm(r.name)));
@@ -85,8 +94,10 @@ function viewBills() {
     <p class="small" style="line-height:1.5;margin:6px 2px 0">Conta que muda de valor (luz, água)? Toque nela e use <b>Valor só neste mês</b>.</p>
   </div><div>
     <div class="section-title" style="margin-top:14px">Cartões de crédito <span class="badge" style="vertical-align:middle">automático</span></div>
-    ${card(cards.length ? cards.map(e => itemRow(e)).join('') : `<div class="empty">Nenhuma fatura vence em ${monthLabel(ym)}.</div>`)}
-    <p class="small" style="line-height:1.5;margin:0 2px">As faturas vêm da aba Cartões: compras lançadas e faturas importadas entram aqui sozinhas.</p>
+    ${card(cards.length || next.length ? cards.map(e => itemRow(e, { sub: 'Vence em ' + monthLabel(ym) })).join('')
+      + (next.length ? `${cards.length ? '<div class="sep"></div>' : ''}<div class="small strong" style="margin:2px 0 2px">Próximas faturas</div>${next.map(e => itemRow(e, { sub: 'Vence em ' + monthLabel(ymOf(e.date)) })).join('')}` : '')
+      : `<div class="empty">${state.cards.length ? 'Nenhuma fatura em aberto nos cartões.' : 'Cadastre seus cartões na aba Cartões.'}</div>`)}
+    <p class="small" style="line-height:1.5;margin:0 2px">As faturas vêm da aba Cartões: compras lançadas e faturas importadas entram aqui sozinhas.${next.length ? ` As próximas faturas entram no total do mês em que vencem.` : ''}</p>
   </div></div></div>`;
 }
 
