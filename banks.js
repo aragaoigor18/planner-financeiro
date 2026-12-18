@@ -30,7 +30,7 @@ P.gear = '<circle cx="12" cy="12" r="3"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5
 const norm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
 const round2 = v => Math.round(v * 100) / 100;
 const hashStr = s => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); };
-const titleCase = s => /[a-z]/.test(s) ? s : s.toLowerCase().replace(/(^|[\s/(.-])([a-zà-ú])/g, (m, a, b) => a + b.toUpperCase()).replace(/\b(De|Da|Do|Dos|Das|E)\b/g, w => w.toLowerCase());
+const titleCase = s => /[a-z]/.test(s) ? s : s.toLowerCase().replace(/(^|[\s/(.*-])([a-zà-ú])/g, (m, a, b) => a + b.toUpperCase()).replace(/\b(De|Da|Do|Dos|Das|E)\b/g, w => w.toLowerCase());
 function parseBR(s) {
   s = String(s).replace(/[^\d,.-]/g, '');
   if (!/\d/.test(s)) return NaN;
@@ -246,7 +246,7 @@ async function readStatement(file) {
   const pages = await pdfPages(await file.arrayBuffer());
   const all = pages.map(rows => rows.map(rowText).join('\n')).join('\n');
   const det = detectKind(all);
-  if (det.kind === 'card') return { kind: 'card' };
+  if (det.kind === 'card') return parseCardInvoice(pages, /mercado ?pago/.test(norm(all)) ? 'mercadopago' : /santander/.test(norm(all)) ? 'santander' : /itau/.test(norm(all)) ? 'itau' : 'outro');
   const res = parseStatementRows(pages);
   return { kind: 'account', bank: det.bank, holder: pages[0] ? findHolder(pages[0]) : null, ...res };
 }
@@ -394,8 +394,7 @@ function viewExt() {
       </div><div>
         <div class="section-title" style="margin-top:14px">Compras no crédito</div>
         ${rows.map(({ c, inv }) => inv.items.length ? card(`<div class="card-head"><span class="mc"><i></i><i></i></span><span class="grow strong">${esc(c.name)}</span><b>${money(inv.total)}</b></div>
-          ${inv.items.map(({ e, p }) => `<button class="item" data-action="edit-entry" data-id="${e.id}"><div class="ic">${ic((CATS[e.category] || CATS.outros).icon)}</div>
-            <div class="grow"><div class="t">${esc(e.name)}</div><div class="s">${shortDate(e.date)} · ${(CATS[e.category] || CATS.outros).name}${p.of > 1 ? ` · parcela ${p.n}/${p.of}` : ''}</div></div><div class="v">${money(p.amount)}</div></button>`).join('')}`) : '').join('') || card(`<div class="empty">Nenhuma compra nas faturas deste mês.</div>`)}
+          ${inv.items.map(x => cardItemRow(x, true)).join('')}`) : '').join('') || card(`<div class="empty">Nenhuma compra nas faturas deste mês.</div>`)}
       </div></div>`;
   }
   return `${pageTitle('Extrato')}<div class="wrap">${seg}${months}${body}</div>`;
@@ -434,8 +433,8 @@ function formAccount(a = {}) {
 }
 function sheetImport(accId = '') {
   ui.pendingImport = null;
-  openSheet(`${sheetHead('Importar extrato da conta')}
-    <p class="small" style="line-height:1.5;margin:0 2px 12px">Envie o <b>PDF</b> ou <b>OFX</b> do extrato da conta corrente. Já reconheço <b>Itaú, Santander e Mercado Pago</b>. O arquivo é lido só neste aparelho e não é enviado para lugar nenhum.</p>
+  openSheet(`${sheetHead('Importar extrato ou fatura')}
+    <p class="small" style="line-height:1.5;margin:0 2px 12px">Envie o <b>PDF</b> (ou OFX) do <b>extrato da conta</b> ou da <b>fatura do cartão</b>. Extratos: Itaú, Santander e Mercado Pago. Faturas: Mercado Pago. O arquivo é lido só neste aparelho e não é enviado para lugar nenhum.</p>
     ${field('Conta', `<select id="imp-acc"><option value="">Detectar pelo arquivo</option>${state.accounts.map(a => `<option value="${a.id}" ${a.id === accId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>`)}
     <label class="btn primary" style="width:100%;cursor:pointer">${ic('upload')} Escolher arquivo<input id="imp-file" type="file" accept=".pdf,.ofx,.qfx,application/pdf" hidden></label>
     <div id="imp-status" style="margin-top:12px"></div>`);
@@ -445,7 +444,22 @@ async function handleImportFile(file) {
   st.innerHTML = `<div class="empty">Lendo ${esc(file.name)}…</div>`;
   try {
     const res = await readStatement(file);
-    if (res.kind === 'card') { st.innerHTML = card(`<div class="strong">Isto é uma fatura de cartão de crédito.</div><p class="small">A importação de faturas é a próxima etapa. Por enquanto, importe aqui só extratos de conta corrente.</p>`); return; }
+    if (res.kind === 'card') {
+      const c = state.cards.find(x => x.bank === res.bank) || null;
+      const purchases = round2(res.lines.filter(l => l.amount > 0).reduce((s, l) => s + l.amount, 0));
+      const ok = res.consumos != null && Math.abs(purchases - res.consumos) < 0.01;
+      const parc = res.lines.filter(l => l.of > 1).length;
+      ui.pendingImport = { type: 'card', res, cardId: c ? c.id : null };
+      const ym = ymOf(res.due), again = c && state.invoices[`${c.id}:${ym}`];
+      st.innerHTML = card(`<div class="row"><span class="mc"><i></i><i></i></span><span class="grow strong">Fatura ${esc(c ? c.name : BANKS[res.bank].name)}${c ? '' : ' <span class="badge soon">novo cartão</span>'}</span></div>
+        <div class="small" style="margin-top:8px">${monthYear(ym)} · vence em ${shortDate(res.due)}</div>
+        <div class="row" style="margin-top:10px"><span class="grow small">Total da fatura</span><b>${money(res.total)}</b></div>
+        <div class="row" style="margin-top:6px"><span class="grow small">${res.lines.length} lançamentos (${parc} parcelados)</span><b>${money(purchases)}</b></div>
+        ${res.consumos != null ? `<div class="small" style="margin-top:8px;color:${ok ? 'var(--green)' : 'var(--red)'}">${ok ? '✓ Soma das compras confere com o resumo da fatura' : 'Atenção: a soma das compras não bate com o resumo (' + money(res.consumos) + ')'}</div>` : ''}
+        ${again ? '<div class="small" style="margin-top:6px">Esta fatura já foi importada: ela será substituída.</div>' : ''}
+        <div class="btns"><button class="btn primary" data-action="confirm-import">Importar fatura</button></div>`);
+      return;
+    }
     if (!res.txs.length) throw new Error('Não encontrei lançamentos neste arquivo.');
     const chosen = $('#imp-acc').value;
     let acc = state.accounts.find(a => a.id === chosen) || (res.bank && state.accounts.find(a => a.bank === res.bank));
@@ -467,6 +481,16 @@ async function handleImportFile(file) {
 }
 function confirmImport() {
   const p = ui.pendingImport; if (!p) return;
+  if (p.type === 'card') {
+    let c = state.cards.find(x => x.id === p.cardId);
+    if (!c) { const b = BANKS[p.res.bank] || BANKS.outro; c = { id: uid(), name: b.name, bank: p.res.bank, last4: '', color: b.color, closingDay: p.res.closingDay || 1, dueDay: p.res.dueDay, limit: p.res.limit || 0 }; state.cards.push(c); }
+    if (!c.last4) c.last4 = p.res.lines.map(l => l.last4).filter(Boolean).pop() || '';
+    const r = applyInvoiceImport(c, p.res);
+    ui.pendingImport = null; closeSheet();
+    ui.tab = 'cards'; ui.cardIdx = state.cards.indexOf(c); ui.cardYm = ymOf(p.res.due); render();
+    toast(`Fatura importada: ${r.n} lançamentos${r.paid ? ' · já paga ✓' : ''}`);
+    return;
+  }
   let acc = state.accounts.find(a => a.id === p.accId);
   if (!acc) { acc = { id: uid(), bank: p.bank, name: BANKS[p.bank].name, balance: 0, balanceDate: null }; state.accounts.push(acc); }
   if (p.res.holder && !state.profile.fullName) state.profile.fullName = p.res.holder;
@@ -477,4 +501,125 @@ function confirmImport() {
   if (last) ui.extYm = ymOf(last);
   render();
   toast(`${r.added} lançamentos importados${r.skipped ? `, ${r.skipped} já existiam` : ''}${r.matched ? `, ${r.matched} contas marcadas como pagas` : ''}`);
+}
+
+// ================= Faturas de cartão de crédito =================
+const monthsBetween = (a, b) => { const [ya, ma] = a.split('-').map(Number), [yb, mb] = b.split('-').map(Number); return (yb - ya) * 12 + (mb - ma); };
+const MONEY = /R\$\s*-?[\d.]+,\d{2}|-?R\$\s*[\d.]+,\d{2}/;
+function valueBelow(pages, label, re) {
+  for (const rows of pages) for (let i = 0; i < rows.length; i++) {
+    const it = rows[i].items.find(x => norm(x.s).startsWith(label));
+    if (!it) continue;
+    for (let j = i + 1; j < Math.min(rows.length, i + 4); j++) {
+      const v = rows[j].items.find(x => Math.abs(x.x - it.x) < 10 && re.test(x.s));
+      if (v) return v.s;
+    }
+  }
+  return null;
+}
+function parseCardInvoice(pages, bank) {
+  const all = pages.map(rows => rows.map(rowText).join('\n')).join('\n');
+  let m = /vencimento:?\s*(\d{2})\/(\d{2})\/(\d{4})/i.exec(all);
+  let dueS = m ? m[0].slice(-10) : valueBelow(pages, 'vence em', /\d{2}\/\d{2}\/\d{4}/);
+  if (!dueS) throw new Error('Não encontrei a data de vencimento da fatura.');
+  const [dd, mm, yy] = dueS.match(/(\d{2})\/(\d{2})\/(\d{4})/).slice(1);
+  const due = `${yy}-${mm}-${dd}`;
+  let total = null;
+  for (const rows of pages) for (const r of rows) if (r.items[0].s.trim() === 'Total' && r.items[0].x > 250 && MONEY.test(rowText(r))) total = parseBR(rowText(r).match(MONEY)[0]);
+  if (total == null) { const v = valueBelow(pages, 'total a pagar', MONEY); if (v) total = parseBR(v); }
+  const lim = valueBelow(pages, 'limite total', MONEY);
+  const cons = /consumos de (\d{2})\/(\d{2}) a (\d{2})\/(\d{2})\s*R\$\s*([\d.,]+)/i.exec(norm(all).replace(/r\$/g, 'R$'));
+  const closingDay = cons ? (+cons[3] % dim(`${yy}-${cons[4]}`)) + 1 : null;
+  const pm = /pagamentos e creditos devolvidos\s*R\$\s*([\d.,]+)/i.exec(norm(all).replace(/r\$/g, 'R$'));
+  const lines = [];
+  let sec = null, last4 = '';
+  for (const rows of pages) for (const r of rows) {
+    const t = rowText(r), n = norm(t);
+    if (/movimentacoes na fatura/.test(n)) { sec = 'mov'; continue; }
+    const cm = /cartao.*\[\**(\d{4})\]/.exec(n);
+    if (cm) { sec = 'card'; last4 = cm[1]; continue; }
+    const f = r.items[0], dm = f.x < 70 && /^(\d{2})\/(\d{2})$/.exec(f.s.trim());
+    if (!dm || !sec) continue;
+    const money = t.match(new RegExp(MONEY.source, 'g'));
+    if (!money) continue;
+    let amount = parseBR(money[money.length - 1]);
+    const inst = /parcela (\d+) de (\d+)/.exec(n);
+    const name = joinItems(r.items.filter(i => i.x >= 80 && !MONEY.test(i.s) && !/^parcela/i.test(i.s.trim())));
+    if (/^total\b/i.test(name)) continue;
+    if (sec === 'mov') { if (/pagamento/i.test(name)) continue; amount = -Math.abs(amount); }
+    const mon = +dm[2], year = mon > +mm ? +yy - 1 : +yy;
+    lines.push({ date: `${year}-${dm[2]}-${dm[1]}`, name: titleCase(name), amount: round2(amount), n: inst ? +inst[1] : 1, of: inst ? +inst[2] : 1, last4: sec === 'card' ? last4 : '' });
+  }
+  if (!lines.length) throw new Error('Não encontrei compras nesta fatura.');
+  return { kind: 'card', bank, due, total, limit: lim ? parseBR(lim) : null, closingDay, dueDay: +dd, consumos: cons ? parseBR(cons[5]) : null, paidPrev: pm ? parseBR(pm[1]) : null, lines };
+}
+const ctxEntry = t => ({ id: t.id, name: t.name, date: t.date, category: t.category, amount: round2(t.amount * t.of) });
+function importedInvoiceItems(c, ym) {
+  const items = [];
+  const imported = Object.keys(state.invoices).filter(k => k.startsWith(c.id + ':')).map(k => k.split(':')[1]);
+  if (imported.includes(ym)) {
+    for (const t of state.cardTx) if (t.cardId === c.id && t.ym === ym) items.push({ e: ctxEntry(t), p: { amount: t.amount, n: t.n, of: t.of }, imp: t.id });
+  } else {
+    // parcelas que ainda vão cair: projeta a partir da última fatura importada antes deste mês
+    const prev = imported.filter(y => y < ym).sort().pop();
+    if (prev) for (const t of state.cardTx) {
+      if (t.cardId !== c.id || t.ym !== prev || t.of <= t.n) continue;
+      const k = monthsBetween(prev, ym);
+      if (t.n + k <= t.of) items.push({ e: ctxEntry(t), p: { amount: t.amount, n: t.n + k, of: t.of }, imp: t.id, proj: true });
+    }
+  }
+  return items;
+}
+function applyInvoiceImport(card, res) {
+  const ym = ymOf(res.due), today = todayStr();
+  state.cardTx = state.cardTx.filter(t => !(t.cardId === card.id && t.ym === ym)); // reimportar substitui a fatura
+  const occ = {};
+  for (const l of res.lines) {
+    const base = `${l.date}|${l.amount}|${norm(l.name)}|${l.n}/${l.of}`;
+    occ[base] = (occ[base] || 0) + 1;
+    state.cardTx.push({ id: card.id + '-' + ym + '-' + hashStr(base + '#' + occ[base]), cardId: card.id, ym, date: l.date, name: l.name, amount: l.amount, n: l.n, of: l.of, last4: l.last4, category: guessCategory(l.name, -l.amount, l.name) });
+  }
+  const sum = round2(res.lines.reduce((s, l) => s + l.amount, 0));
+  state.invoices[`${card.id}:${ym}`] = { total: res.total ?? sum, due: res.due, paidPrev: res.paidPrev, importedAt: today };
+  const newest = Object.keys(state.invoices).filter(k => k.startsWith(card.id + ':')).map(k => k.split(':')[1]).sort().pop();
+  if (ym === newest) { // dados do cartão vêm sempre da fatura mais recente
+    if (res.dueDay) card.dueDay = res.dueDay;
+    if (res.closingDay) card.closingDay = res.closingDay;
+    if (res.limit) card.limit = res.limit;
+  }
+  // já foi paga? procura o pagamento nos extratos importados
+  const key = `c:${card.id}:${ym}`, tot = state.invoices[`${card.id}:${ym}`].total;
+  const pay = state.tx.find(t => t.type === 'fatura' && Math.abs(t.amount + tot) < 0.01 && Math.abs(toDate(t.date) - toDate(res.due)) <= 12 * 864e5);
+  let paid = false;
+  if (pay && !state.paid[key]) { state.paid[key] = true; pay.matched = key; paid = true; }
+  // a própria fatura informa quanto foi pago da anterior
+  const prevKey = `${card.id}:${ymAdd(ym, -1)}`, prev = state.invoices[prevKey];
+  if (prev && res.paidPrev != null && res.paidPrev >= prev.total - 0.01) state.paid['c:' + prevKey] = true;
+  // e, se a próxima já foi importada antes, ela diz se esta foi paga
+  const next = state.invoices[`${card.id}:${ymAdd(ym, 1)}`];
+  if (next && next.paidPrev != null && next.paidPrev >= tot - 0.01 && !state.paid[key]) { state.paid[key] = true; paid = true; }
+  save();
+  return { n: res.lines.length, paid };
+}
+function sheetCardTx(id) {
+  const t = state.cardTx.find(x => x.id === id); if (!t) return;
+  const c = state.cards.find(x => x.id === t.cardId);
+  openSheet(`${sheetHead(esc(t.name))}
+    ${card(`<div class="small">${esc(c ? c.name : 'Cartão')}${t.last4 ? ' · final ' + esc(t.last4) : ''}${t.of > 1 ? ` · parcela ${t.n}/${t.of}` : ''}</div>
+      <div class="big">${money(t.amount)}</div>
+      ${t.of > 1 ? `<div class="small">Total da compra: ${money(t.amount * t.of)}</div>` : ''}
+      <div class="small" style="margin-top:6px">Compra em ${dayLabel(t.date)} · fatura de ${monthYear(t.ym)}</div>`)}
+    <form data-form="ctx"><input type="hidden" name="id" value="${esc(t.id)}">
+      <div class="small" style="margin:4px 2px 6px">Categoria</div>
+      ${catChips(EXP_CATS, t.category || 'outros')}
+      <div class="btns"><button class="btn primary">Salvar</button></div>
+    </form>`);
+}
+
+function cardItemRow({ e, p, imp, proj }, showDate) {
+  const attrs = imp ? `data-ctx="${esc(imp)}"` : `data-action="edit-entry" data-id="${e.id}"`;
+  const cat = (CATS[e.category] || CATS.outros);
+  return `<button class="item" ${attrs}><div class="ic">${ic(cat.icon)}</div>
+    <div class="grow"><div class="t">${esc(e.name)}</div><div class="s">${showDate ? shortDate(e.date) + ' · ' : ''}${cat.name}${p.of > 1 ? ` · parcela ${p.n}/${p.of}` : ''}${proj ? ' · <span class="badge soon">prevista</span>' : ''}</div></div>
+    <div class="v">${money(p.amount)}${p.of > 1 ? `<span class="small">total ${money(e.amount)}</span>` : ''}</div></button>`;
 }

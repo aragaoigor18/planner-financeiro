@@ -93,7 +93,7 @@ const CARD_COLORS = ['#EC7000', '#1E1B6E', '#2B2B2E', '#8A05BE', '#0B7A4B', '#B4
 
 // ================= Estado =================
 const blank = () => ({
-  v: 2, profile: { name: '', fullName: '', balance: 0 }, cards: [], recurring: [], entries: [], accounts: [], tx: [], catMemory: {},
+  v: 2, profile: { name: '', fullName: '', balance: 0 }, cards: [], recurring: [], entries: [], accounts: [], tx: [], catMemory: {}, cardTx: [], invoices: {},
   paid: {}, overrides: {}, hidden: false,
 });
 let state = load();
@@ -126,8 +126,10 @@ function invoice(c, ym) {
     if (e.cardId !== c.id) continue;
     for (const p of installmentsOf(e, c)) if (p.ym === ym) items.push({ e, p });
   }
+  items.push(...importedInvoiceItems(c, ym));
   items.sort((a, b) => b.e.date.localeCompare(a.e.date));
-  const total = Math.round(items.reduce((s, x) => s + x.p.amount, 0) * 100) / 100;
+  const imp = state.invoices[`${c.id}:${ym}`];
+  const total = imp ? imp.total : Math.round(items.reduce((s, x) => s + x.p.amount, 0) * 100) / 100;
   const key = `c:${c.id}:${ym}`;
   const t = todayStr(), closing = cardClosing(c, ym), due = cardDue(c, ym);
   const status = state.paid[key] ? 'paga' : t >= closing ? (t > due ? 'vencida' : 'fechada') : 'aberta';
@@ -136,8 +138,12 @@ function invoice(c, ym) {
 const openInvoiceYm = c => invoiceYmFor(c, todayStr());
 function cardUsed(c) {
   let s = 0;
-  for (const e of state.entries) if (e.cardId === c.id)
-    for (const p of installmentsOf(e, c)) if (!state.paid[`c:${c.id}:${p.ym}`]) s += p.amount;
+  const o = openInvoiceYm(c);
+  for (let k = -3; k <= 36; k++) {
+    const ym = ymAdd(o, k);
+    if (state.paid[`c:${c.id}:${ym}`]) continue;
+    s += invoice(c, ym).items.reduce((a, x) => a + x.p.amount, 0);
+  }
   return Math.round(s * 100) / 100;
 }
 
@@ -448,10 +454,7 @@ function viewCards() {
       <div class="section-title" style="margin-top:14px">Lançamentos da fatura</div>
       ${card(Object.keys(groups).length ? Object.entries(groups).map(([d, list]) => `
         <div class="small strong" style="color:var(--text);margin-top:8px">${dayLabel(d)}</div>
-        ${list.map(({ e, p }) => `<button class="item" data-action="edit-entry" data-id="${e.id}">
-          <div class="ic">${ic((CATS[e.category] || CATS.outros).icon)}</div>
-          <div class="grow"><div class="t">${esc(e.name)}</div><div class="s">${(CATS[e.category] || CATS.outros).name}${p.of > 1 ? ` · parcela ${p.n}/${p.of}` : ''}</div></div>
-          <div class="v">${money(p.amount)}${p.of > 1 ? `<span class="small">total ${money(e.amount)}</span>` : ''}</div></button>`).join('')}
+        ${list.map(x => cardItemRow(x, false)).join('')}
       `).join('') : `<div class="empty">Nenhuma compra nesta fatura.</div>`)}
     </div></div>
   </div>`;
@@ -692,6 +695,8 @@ document.addEventListener('click', e => {
   if (col) { const f = col.closest('form'); f.querySelectorAll('[data-color]').forEach(b => b.classList.toggle('on', b === col)); f.elements.color.value = col.dataset.color; return; }
   const day = e.target.closest('[data-day]');
   if (day) { ui.calSel = day.dataset.day; render(); return; }
+  const ctxb = e.target.closest('[data-ctx]');
+  if (ctxb) { sheetCardTx(ctxb.dataset.ctx); return; }
   const txb = e.target.closest('[data-tx]');
   if (txb) { sheetTx(txb.dataset.tx); return; }
   const evb = e.target.closest('[data-ev]');
@@ -744,7 +749,7 @@ document.addEventListener('click', e => {
     case 'edit-entry': { const en = state.entries.find(x => x.id === ds.id); if (en) formEntry(en.kind, en); break; }
     case 'del-entry': if (confirm('Excluir este lançamento?')) { state.entries = state.entries.filter(x => x.id !== ds.id); delete state.paid['e:' + ds.id]; save(); closeSheet(); render(); } break;
     case 'del-rec': if (confirm('Excluir esta conta fixa de todos os meses?')) { state.recurring = state.recurring.filter(x => x.id !== ds.id); save(); closeSheet(); render(); } break;
-    case 'del-card': if (confirm('Excluir o cartão e todas as compras dele?')) { state.cards = state.cards.filter(x => x.id !== ds.id); state.entries = state.entries.filter(x => x.cardId !== ds.id); ui.cardIdx = 0; save(); closeSheet(); render(); } break;
+    case 'del-card': if (confirm('Excluir o cartão e todas as compras dele?')) { state.cards = state.cards.filter(x => x.id !== ds.id); state.entries = state.entries.filter(x => x.cardId !== ds.id); state.cardTx = state.cardTx.filter(x => x.cardId !== ds.id); for (const k in state.invoices) if (k.startsWith(ds.id + ':')) delete state.invoices[k]; ui.cardIdx = 0; save(); closeSheet(); render(); } break;
     case 'ics': exportIcs(); break;
     case 'export': download(`planner-backup-${todayStr()}.json`, JSON.stringify(state, null, 1), 'application/json'); toast('Backup gerado'); break;
     case 'import': importBackup(); break;
@@ -800,6 +805,13 @@ document.addEventListener('submit', e => {
     const old = state.accounts.find(x => x.id === a.id);
     old ? Object.assign(old, a) : state.accounts.push(a);
     save(); closeSheet(); render(); toast('Conta salva');
+  } else if (type === 'ctx') {
+    const t = state.cardTx.find(x => x.id === d.id);
+    if (t && t.category !== d.category) {
+      (state.catMemory ||= {})[norm(t.name)] = d.category;
+      for (const o of [...state.cardTx, ...state.tx]) if (norm(o.name) === norm(t.name)) o.category = d.category;
+    }
+    save(); closeSheet(); render(); toast('Categoria atualizada');
   } else if (type === 'tx') {
     const t = state.tx.find(x => x.id === d.id);
     if (t) {
