@@ -1,5 +1,5 @@
 // Network-first: sempre tenta a versão mais nova; sem internet, usa o cache.
-const CACHE = 'planner-v3';
+const CACHE = 'planner-v4';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'banks.js', 'manifest.webmanifest',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
@@ -13,7 +13,7 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
   e.respondWith(
-    fetch(e.request).then(res => {
+    fetch(e.request.url, { cache: 'no-cache' }).then(res => { // ignora o cache HTTP: sempre a versão mais nova
       const copy = res.clone();
       caches.open(CACHE).then(c => c.put(e.request, copy));
       return res;

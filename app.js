@@ -1,4 +1,5 @@
 'use strict';
+const APP_VERSION = '4 · faturas de cartão';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -494,6 +495,7 @@ function viewMenu() {
     `)}
     <div class="section-title">Instalar como app</div>
     ${card(`<p class="small" style="line-height:1.6;margin:0"><b>iPhone:</b> abra no Safari → botão Compartilhar → <b>Adicionar à Tela de Início</b>.<br><b>Mac:</b> no Safari → menu Arquivo → <b>Adicionar ao Dock</b>.</p>`)}
+    <p class="small" style="text-align:center;margin-top:16px">Versão ${APP_VERSION}</p>
   </div></div></div>`;
 }
 
