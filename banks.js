@@ -674,6 +674,21 @@ function moveImportedInvoice(cardId, from, to) {
   if (state.skipInv) delete state.skipInv[kt];
   return true;
 }
+// Qualquer fatura (importada ou montada com compras lançadas): move para outro mês
+function moveInvoice(cardId, from, to) {
+  const c = state.cards.find(x => x.id === cardId); if (!c || from === to) return false;
+  if (state.invoices[`${cardId}:${from}`]) moveImportedInvoice(cardId, from, to);
+  const d = monthsBetween(from, to);
+  for (const e of state.entries) {
+    if (e.cardId !== cardId) continue;
+    if (installmentsOf(e, c).some(p => p.ym === from)) e.invShift = (e.invShift || 0) + d;
+  }
+  const kf = `c:${cardId}:${from}`, kt = `c:${cardId}:${to}`;
+  if (state.paid[kf] && !state.paid[kt]) { state.paid[kt] = state.paid[kf]; delete state.paid[kf]; }
+  if ((state.paidAdj || {})[kf] && !state.paidAdj[kt]) { state.paidAdj[kt] = state.paidAdj[kf]; delete state.paidAdj[kf]; }
+  if (state.skipInv) delete state.skipInv[kt];
+  return true;
+}
 function cleanupState() { try { if (dedupeImportedInvoices()) save(); } catch (e) { console.warn(e); } }
 function sheetCardTx(id) {
   const t = state.cardTx.find(x => x.id === id); if (!t) return;

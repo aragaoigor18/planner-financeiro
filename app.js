@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '20 · mudar mês da fatura importada';
+const APP_VERSION = '21 · mudar mês de qualquer fatura';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -118,7 +118,7 @@ function invoiceYmFor(c, date) {
 }
 function installmentsOf(e, c) {
   const n = Math.max(1, e.installments || 1), cents = Math.round(e.amount * 100);
-  const base = Math.floor(cents / n), rest = cents - base * n, first = invoiceYmFor(c, e.date);
+  const base = Math.floor(cents / n), rest = cents - base * n, first = ymAdd(invoiceYmFor(c, e.date), e.invShift || 0); // invShift: fatura movida de mês
   return Array.from({ length: n }, (_, i) => ({ ym: ymAdd(first, i), amount: (base + (i === 0 ? rest : 0)) / 100, n: i + 1, of: n }));
 }
 function invoice(c, ym) {
@@ -462,9 +462,9 @@ function viewCards() {
           <button class="btn outline" data-action="edit-card" data-id="${c.id}">Editar cartão</button>
           ${inv.total > 0 ? `<button class="btn primary" data-action="toggle-inv" data-key="${inv.key}">${inv.paid ? 'Desmarcar' : 'Marcar paga'}</button>` : ''}
         </div>
-        ${state.invoices[`${c.id}:${ym}`] ? `<div class="small" style="margin:14px 2px 6px">Mudar mês desta fatura (vencimento errado)</div>
-          <div class="btns" style="margin-top:0"><button class="btn outline" data-action="move-inv" data-id="${c.id}" data-ym="${ym}" data-to="${ymAdd(ym, -1)}">${ic('left')} ${monthLabel(ymAdd(ym, -1))}</button><button class="btn outline" data-action="move-inv" data-id="${c.id}" data-ym="${ym}" data-to="${ymAdd(ym, 1)}">${monthLabel(ymAdd(ym, 1))} ${ic('right')}</button></div>
-          <button class="btn ghost" style="margin-top:8px;width:100%;color:var(--red)" data-action="del-imp-inv" data-id="${c.id}" data-ym="${ym}">Excluir fatura importada</button>` : ''}
+        ${inv.total > 0 ? `<div class="small" style="margin:14px 2px 6px">Mudar mês desta fatura (vencimento errado)</div>
+          <div class="btns" style="margin-top:0"><button class="btn outline" data-action="move-inv" data-id="${c.id}" data-ym="${ym}" data-to="${ymAdd(ym, -1)}">${ic('left')} ${monthLabel(ymAdd(ym, -1))}</button><button class="btn outline" data-action="move-inv" data-id="${c.id}" data-ym="${ym}" data-to="${ymAdd(ym, 1)}">${monthLabel(ymAdd(ym, 1))} ${ic('right')}</button></div>` : ''}
+        ${state.invoices[`${c.id}:${ym}`] ? `<button class="btn ghost" style="margin-top:8px;width:100%;color:var(--red)" data-action="del-imp-inv" data-id="${c.id}" data-ym="${ym}">Excluir fatura importada</button>` : ''}
       `)}
       <div class="quick">
         <button data-action="new" data-kind="expense" data-card="${c.id}"><span class="sq">${ic('cart')}</span>Nova compra</button>
@@ -618,7 +618,7 @@ function sheetEvent(ev) {
       ${field(`Valor só em ${monthLabel(ymOf(ev.date))} (ex.: conta de luz variou)`, `<input name="amount" inputmode="decimal" value="${fmtInput(ev.amount)}">`)}
       <button class="btn outline" style="width:100%;margin-bottom:6px">Atualizar valor deste mês</button></form>` : ''}
     <div class="btns">
-      ${ev.type === 'card' ? `<button class="btn outline" data-action="open-card-id" data-id="${ev.ref}" data-ym="${ev.ym}">${state.invoices[`${ev.ref}:${ev.ym}`] ? 'Ver fatura / mudar mês' : 'Ver fatura'}</button>` : ''}
+      ${ev.type === 'card' ? `<button class="btn outline" data-action="open-card-id" data-id="${ev.ref}" data-ym="${ev.ym}">Ver fatura / mudar mês</button>` : ''}
       ${r ? `<button class="btn outline" data-action="edit-rec" data-id="${r.id}">Editar conta fixa</button>` : ''}
       ${ev.type === 'entry' ? `<button class="btn outline" data-action="edit-entry" data-id="${ev.ref}">Editar</button>` : ''}
     </div>
@@ -788,7 +788,7 @@ document.addEventListener('click', e => {
     }
     case 'move-inv': {
       if (!confirm(`Mudar esta fatura para ${monthYear(ds.to)}? Ela passa a vencer em ${shortDate(mkDate(ds.to, state.cards.find(c => c.id === ds.id).dueDay))}.`)) break;
-      try { moveImportedInvoice(ds.id, ds.ym, ds.to); } catch (err) { alert(err.message); break; }
+      try { moveInvoice(ds.id, ds.ym, ds.to); } catch (err) { alert(err.message); break; }
       ui.cardYm = ds.to; save(); render(); toast('Fatura movida para ' + monthLabel(ds.to));
       break;
     }
