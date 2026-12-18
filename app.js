@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '17 · faturas em Contas mensais';
+const APP_VERSION = '18 · faturas somam no total de Contas mensais';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================

@@ -67,7 +67,7 @@ function viewBills() {
   const ym = ui.billYm || (ui.billYm = ymOf(todayStr()));
   const evs = eventsOf(ym).filter(e => e.kind === 'expense');
   const bills = evs.filter(e => e.type === 'recurring'), cards = evs.filter(e => e.type === 'card');
-  // cartão sem fatura neste mês: mostra a próxima fatura em aberto (não entra no total do mês)
+  // cartão sem fatura neste mês: mostra a próxima fatura em aberto (entra no total do mês)
   const next = [];
   for (const c of state.cards) {
     if (cards.some(e => e.ref === c.id)) continue;
@@ -76,7 +76,7 @@ function viewBills() {
       if (ev) { next.push(ev); break; }
     }
   }
-  const all = [...bills, ...cards], tot = round2(all.reduce((s, e) => s + e.amount, 0));
+  const all = [...bills, ...cards, ...next], tot = round2(all.reduce((s, e) => s + e.amount, 0));
   const done = round2(all.filter(e => e.paid).reduce((s, e) => s + e.amount, 0));
   const have = new Set(state.recurring.map(r => norm(r.name)));
   const presets = BILL_PRESETS.filter(([n]) => !have.has(norm(n)));
@@ -97,7 +97,7 @@ function viewBills() {
     ${card(cards.length || next.length ? cards.map(e => itemRow(e, { sub: 'Vence em ' + monthLabel(ym) })).join('')
       + (next.length ? `${cards.length ? '<div class="sep"></div>' : ''}<div class="small strong" style="margin:2px 0 2px">Próximas faturas</div>${next.map(e => itemRow(e, { sub: 'Vence em ' + monthLabel(ymOf(e.date)) })).join('')}` : '')
       : `<div class="empty">${state.cards.length ? 'Nenhuma fatura em aberto nos cartões.' : 'Cadastre seus cartões na aba Cartões.'}</div>`)}
-    <p class="small" style="line-height:1.5;margin:0 2px">As faturas vêm da aba Cartões: compras lançadas e faturas importadas entram aqui sozinhas.${next.length ? ` As próximas faturas entram no total do mês em que vencem.` : ''}</p>
+    <p class="small" style="line-height:1.5;margin:0 2px">As faturas vêm da aba Cartões: compras lançadas e faturas importadas entram aqui sozinhas.</p>
   </div></div></div>`;
 }
 
