@@ -1,6 +1,6 @@
 // Network-first: sempre tenta a versão mais nova; sem internet, usa o cache.
-const CACHE = 'planner-v8';
-const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'banks.js', 'lock.js', 'manifest.webmanifest',
+const CACHE = 'planner-v9';
+const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'banks.js', 'lock.js', 'sync.js', 'manifest.webmanifest',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {

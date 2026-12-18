@@ -98,7 +98,7 @@ async function lockKey(k) {
   if (k === 'forgot') {
     if (confirm('Sem o PIN, a única forma de entrar é apagar os dados deste aparelho (você pode restaurar um backup depois). Apagar tudo?')
       && confirm('Tem certeza? Isso não pode ser desfeito.')) {
-      localStorage.removeItem(STORE); saveLockCfg(null); location.reload();
+      localStorage.removeItem(STORE); localStorage.removeItem('planner.sync'); saveLockCfg(null); location.reload();
     }
     return;
   }

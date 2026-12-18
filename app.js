@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '8 · fatura em PDF ou planilha';
+const APP_VERSION = '9 · sincronização automática';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -759,7 +759,7 @@ document.addEventListener('click', e => {
     case 'ics': exportIcs(); break;
     case 'export': download(`planner-backup-${todayStr()}.json`, JSON.stringify(state, null, 1), 'application/json'); toast('Backup gerado'); break;
     case 'import': importBackup(); break;
-    case 'wipe': if (confirm('Apagar todos os dados deste aparelho? Isso não pode ser desfeito.')) { state = blank(); save(); render(); toast('Dados apagados'); } break;
+    case 'wipe': if (confirm('Apagar todos os dados deste aparelho? Isso não pode ser desfeito.' + (localStorage.getItem('planner.sync') ? ' A sincronização será desligada neste aparelho; a cópia na nuvem continua.' : ''))) { localStorage.removeItem('planner.sync'); state = blank(); save(); render(); toast('Dados apagados'); } break;
   }
 });
 
