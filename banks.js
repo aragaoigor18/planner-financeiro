@@ -242,7 +242,8 @@ function parseOfx(text) {
 async function readStatement(file) {
   const name = file.name.toLowerCase();
   if (name.endsWith('.ofx') || name.endsWith('.qfx')) return parseOfx(await file.text());
-  if (!name.endsWith('.pdf')) throw new Error('Use um arquivo PDF ou OFX do extrato.');
+  if (/\.(xlsx|xls|csv)$/.test(name)) { const ccard = state.cards.find(x => x.id === ui.importCard); return readSheetInvoice(file, ccard && ccard.bank); }
+  if (!name.endsWith('.pdf')) throw new Error('Use um arquivo PDF, OFX ou planilha (xlsx, xls, csv).');
   const pages = await pdfPages(await file.arrayBuffer());
   const all = pages.map(rows => rows.map(rowText).join('\n')).join('\n');
   const det = detectKind(all);
@@ -435,13 +436,13 @@ function sheetImport(accId = '', cardId = '') {
   ui.pendingImport = null; ui.importCard = cardId;
   const ccard = cardId && state.cards.find(x => x.id === cardId);
   if (ccard) return openSheet(`${sheetHead('Importar fatura')}
-    <p class="small" style="line-height:1.5;margin:0 2px 12px">Envie o <b>PDF da fatura</b> do cartão <b>${esc(ccard.name)}</b>. Por enquanto leio faturas do <b>Mercado Pago</b>. O arquivo é lido só neste aparelho e não é enviado para lugar nenhum.</p>
-    <label class="btn primary" style="width:100%;cursor:pointer">${ic('upload')} Escolher PDF da fatura<input id="imp-file" type="file" accept=".pdf,application/pdf" hidden></label>
+    <p class="small" style="line-height:1.5;margin:0 2px 12px">Envie a fatura do cartão <b>${esc(ccard.name)}</b> em <b>PDF</b> ou <b>planilha Excel</b> (xlsx, xls ou csv). PDF: por enquanto só Mercado Pago. Planilha: qualquer banco, desde que tenha colunas de data, descrição e valor. O arquivo é lido só neste aparelho e não é enviado para lugar nenhum.</p>
+    <label class="btn primary" style="width:100%;cursor:pointer">${ic('upload')} Escolher PDF ou planilha<input id="imp-file" type="file" accept=".pdf,.xlsx,.xls,.csv,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv" hidden></label>
     <div id="imp-status" style="margin-top:12px"></div>`);
   openSheet(`${sheetHead('Importar extrato ou fatura')}
-    <p class="small" style="line-height:1.5;margin:0 2px 12px">Envie o <b>PDF</b> (ou OFX) do <b>extrato da conta</b> ou da <b>fatura do cartão</b>. Extratos: Itaú, Santander e Mercado Pago. Faturas: Mercado Pago. O arquivo é lido só neste aparelho e não é enviado para lugar nenhum.</p>
+    <p class="small" style="line-height:1.5;margin:0 2px 12px">Envie o <b>PDF</b> (ou OFX) do <b>extrato da conta</b> ou da <b>fatura do cartão</b> (PDF ou planilha Excel). Extratos: Itaú, Santander e Mercado Pago. Faturas em PDF: Mercado Pago; em planilha: qualquer banco. O arquivo é lido só neste aparelho e não é enviado para lugar nenhum.</p>
     ${field('Conta', `<select id="imp-acc"><option value="">Detectar pelo arquivo</option>${state.accounts.map(a => `<option value="${a.id}" ${a.id === accId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>`)}
-    <label class="btn primary" style="width:100%;cursor:pointer">${ic('upload')} Escolher arquivo<input id="imp-file" type="file" accept=".pdf,.ofx,.qfx,application/pdf" hidden></label>
+    <label class="btn primary" style="width:100%;cursor:pointer">${ic('upload')} Escolher arquivo<input id="imp-file" type="file" accept=".pdf,.ofx,.qfx,.xlsx,.xls,.csv,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv" hidden></label>
     <div id="imp-status" style="margin-top:12px"></div>`);
 }
 async function handleImportFile(file) {
@@ -460,10 +461,12 @@ async function handleImportFile(file) {
       const ok = res.consumos != null && Math.abs(purchases - res.consumos) < 0.01;
       const parc = res.lines.filter(l => l.of > 1).length;
       ui.pendingImport = { type: 'card', res, cardId: c ? c.id : null };
-      const ym = ymOf(res.due), again = c && state.invoices[`${c.id}:${ym}`];
-      st.innerHTML = card(`<div class="row"><span class="mc"><i></i><i></i></span><span class="grow strong">Fatura ${esc(BANKS[res.bank].name)}</span></div>
+      const lastBuy = res.lines.map(l => l.date).sort().pop();
+      const ym = res.due ? ymOf(res.due) : ymAdd(ymOf(lastBuy), 1), again = res.due && c && state.invoices[`${c.id}:${ym}`];
+      const ymSel = res.due ? '' : `<div style="margin-top:4px">${field('Fatura que vence em', `<select id="imp-ym">${[-3, -2, -1, 0, 1, 2].map(k => ymAdd(ym, k)).map(y => `<option value="${y}" ${y === ym ? 'selected' : ''}>${cap(monthYear(y))}</option>`).join('')}</select>`)}</div>`;
+      st.innerHTML = card(`<div class="row"><span class="mc"><i></i><i></i></span><span class="grow strong">${res.bank !== 'outro' ? 'Fatura ' + esc(BANKS[res.bank].name) : res.source === 'sheet' ? 'Fatura em planilha' : 'Fatura do cartão'}</span></div>
         <div style="margin-top:10px">${field('Colocar no cartão', `<select id="imp-card">${state.cards.map(x => `<option value="${x.id}" ${c && x.id === c.id ? 'selected' : ''}>${esc(x.name)}${x.last4 ? ' · final ' + esc(x.last4) : ''}</option>`).join('')}<option value="" ${c ? '' : 'selected'}>+ Criar novo cartão</option></select>`)}</div>
-        <div class="small" style="margin-top:8px">${monthYear(ym)} · vence em ${shortDate(res.due)}</div>
+        ${res.due ? `<div class="small" style="margin-top:8px">${monthYear(ym)} · vence em ${shortDate(res.due)}</div>` : `<div class="small" style="margin-top:8px;line-height:1.5">A planilha não informa o vencimento. Confira o mês da fatura:</div>${ymSel}`}
         <div class="row" style="margin-top:10px"><span class="grow small">Total da fatura</span><b>${money(res.total)}</b></div>
         <div class="row" style="margin-top:6px"><span class="grow small">${res.lines.length} lançamentos (${parc} parcelados)</span><b>${money(purchases)}</b></div>
         ${res.consumos != null ? `<div class="small" style="margin-top:8px;color:${ok ? 'var(--green)' : 'var(--red)'}">${ok ? '✓ Soma das compras confere com o resumo da fatura' : 'Atenção: a soma das compras não bate com o resumo (' + money(res.consumos) + ')'}</div>` : ''}
@@ -496,9 +499,11 @@ function confirmImport() {
   if (p.type === 'card') {
     const sel = $('#imp-card');
     let c = state.cards.find(x => x.id === (sel ? sel.value : p.cardId));
-    if (c && !c.bank) c.bank = p.res.bank; // próximas faturas já caem neste cartão
+    if (c && !c.bank && p.res.bank !== 'outro') c.bank = p.res.bank; // próximas faturas já caem neste cartão
     if (!c) { const b = BANKS[p.res.bank] || BANKS.outro; c = { id: uid(), name: b.name, bank: p.res.bank, last4: '', color: b.color, closingDay: p.res.closingDay || 1, dueDay: p.res.dueDay, limit: p.res.limit || 0 }; state.cards.push(c); }
     if (!c.last4) c.last4 = p.res.lines.map(l => l.last4).filter(Boolean).pop() || '';
+    const ymPick = $('#imp-ym');
+    if (ymPick) { const y = ymPick.value; p.res.due = `${y}-${pad2(Math.min(c.dueDay || 10, dim(y)))}`; }
     const r = applyInvoiceImport(c, p.res);
     ui.pendingImport = null; closeSheet();
     ui.tab = 'cards'; ui.cardIdx = state.cards.indexOf(c); ui.cardYm = ymOf(p.res.due); render();
@@ -636,4 +641,101 @@ function cardItemRow({ e, p, imp, proj }, showDate) {
   return `<button class="item" ${attrs}><div class="ic">${ic(cat.icon)}</div>
     <div class="grow"><div class="t">${esc(e.name)}</div><div class="s">${showDate ? shortDate(e.date) + ' · ' : ''}${cat.name}${p.of > 1 ? ` · parcela ${p.n}/${p.of}` : ''}${proj ? ' · <span class="badge soon">prevista</span>' : ''}</div></div>
     <div class="v">${money(p.amount)}${p.of > 1 ? `<span class="small">total ${money(e.amount)}</span>` : ''}</div></button>`;
+}
+
+// ================= Fatura em planilha (xlsx / xls / csv) =================
+function loadSheetJs() {
+  if (window.XLSX) return Promise.resolve(window.XLSX);
+  return new Promise((ok, fail) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
+    s.onload = () => ok(window.XLSX);
+    s.onerror = () => fail(new Error('Não consegui carregar o leitor de planilhas. Verifique a internet e tente de novo.'));
+    document.head.appendChild(s);
+  });
+}
+const pad2 = n => String(n).padStart(2, '0');
+function cellDate(v, X, fallbackYear) {
+  if (typeof v === 'number' && v > 20000 && v < 80000) { const d = X.SSF.parse_date_code(v); return `${d.y}-${pad2(d.m)}-${pad2(d.d)}`; }
+  const s = String(v).trim();
+  let m = /^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})/.exec(s);
+  if (m) return `${m[3].length === 2 ? '20' + m[3] : m[3]}-${pad2(m[2])}-${pad2(m[1])}`;
+  m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s); if (m) return m[0];
+  m = /^(\d{1,2})[\/.-](\d{1,2})$/.exec(s);
+  if (m) return `${fallbackYear(+m[2])}-${pad2(m[2])}-${pad2(m[1])}`;
+  const MES = { jan: 1, fev: 2, mar: 3, abr: 4, mai: 5, jun: 6, jul: 7, ago: 8, set: 9, out: 10, nov: 11, dez: 12 };
+  m = /^(\d{1,2})\s*(?:de\s*)?([a-z]{3})/.exec(norm(s));
+  if (m && MES[m[2]]) return `${fallbackYear(MES[m[2]])}-${pad2(MES[m[2]])}-${pad2(m[1])}`;
+  return null;
+}
+const cellNum = v => typeof v === 'number' ? v : parseBR(v);
+async function readSheetInvoice(file, bankHint) {
+  const X = await loadSheetJs();
+  let wb;
+  if (/\.csv$/i.test(file.name)) {
+    // CSV de banco brasileiro: texto puro (sem converter datas/números no padrão americano), UTF-8 ou Latin-1
+    const buf = await file.arrayBuffer();
+    let txt; try { txt = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { txt = new TextDecoder('windows-1252').decode(buf); }
+    const sep = (txt.split('\n')[0].match(/;/g) || []).length >= (txt.split('\n')[0].match(/,/g) || []).length ? ';' : ',';
+    const rows = txt.replace(/^\uFEFF/, '').split(/\r?\n/).map(l => { const out = []; let cur = '', q = false; for (const ch of l) { if (ch === '"') q = !q; else if (ch === sep && !q) { out.push(cur.trim()); cur = ''; } else cur += ch; } out.push(cur.trim()); return out; });
+    wb = { SheetNames: ['csv'], Sheets: { csv: X.utils.aoa_to_sheet(rows) } };
+  } else wb = X.read(await file.arrayBuffer(), { type: 'array', cellDates: false, raw: false });
+  const sheets = wb.SheetNames.map(n => X.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: '' }));
+  const allTxt = norm(wb.SheetNames.join(' ') + ' ' + sheets.flat(2).join(' '));
+  const bank = bankHint || (/mercado ?pago/.test(allTxt) ? 'mercadopago' : /santander/.test(allTxt) ? 'santander' : /itau/.test(allTxt) ? 'itau' : /nubank/.test(allTxt) ? 'nubank' : 'outro');
+  // vencimento e total, se a planilha trouxer
+  let due = null, total = null;
+  const today = todayStr(), ty = +today.slice(0, 4), tm = +today.slice(5, 7);
+  const guessYear = mon => (mon > tm + 1 ? ty - 1 : ty);
+  for (const rows of sheets) for (const r of rows) for (let i = 0; i < r.length; i++) {
+    const c = norm(r[i]);
+    if (!due && /vencimento/.test(c)) {
+      const inl = /(\d{1,2}\/\d{1,2}\/\d{2,4})/.exec(String(r[i]));
+      due = inl ? cellDate(inl[1], X, guessYear) : null;
+      for (let j = i + 1; !due && j < r.length; j++) if (r[j] !== '') due = cellDate(r[j], X, guessYear);
+    }
+    if (total == null && /total/.test(c) && /(fatura|pagar)/.test(c)) {
+      for (let j = i + 1; j < r.length; j++) { const n = cellNum(r[j]); if (r[j] !== '' && !isNaN(n)) { total = Math.abs(n); break; } }
+    }
+  }
+  const dueY = due ? +due.slice(0, 4) : null, dueM = due ? +due.slice(5, 7) : null;
+  const yearFor = mon => due ? (mon > dueM ? dueY - 1 : dueY) : guessYear(mon);
+  // lançamentos: acha a linha de cabeçalho (Data ... Valor) e lê o que vem abaixo
+  const lines = [];
+  for (const rows of sheets) {
+    let col = null, last4 = '';
+    for (const r of rows) {
+      const cells = r.map(norm);
+      const fm = cells.join(' ').match(/final\s*(\d{4})|\*{2,}\s*(\d{4})|x{3,}\s*(\d{4})/);
+      const iDate = cells.findIndex(c => /^data\b/.test(c));
+      const valIdx = cells.map((c, i) => [c, i]).filter(([c]) => /valor|r\$|montante/.test(c) && !/(us|usd|dolar|u\$)/.test(c.replace(/r\$/, '')));
+      if (iDate >= 0 && valIdx.length) {
+        const pref = valIdx.find(([c]) => /r\$|real|reais/.test(c)) || valIdx[0];
+        let iDesc = cells.findIndex(c => /lancamento|descri|estabelecimento|historico|compra|detalhe|movimenta/.test(c));
+        if (iDesc < 0) iDesc = cells.findIndex((c, i) => c && i !== iDate && i !== pref[1]);
+        col = { date: iDate, val: pref[1], desc: iDesc, parc: cells.findIndex(c => /parcela/.test(c)), card: cells.findIndex(c => /cartao|final/.test(c)) };
+        if (fm) last4 = fm[1] || fm[2] || fm[3];
+        continue;
+      }
+      if (fm && !col) { last4 = fm[1] || fm[2] || fm[3]; continue; }
+      if (!col) continue;
+      if (fm && r.filter(x => x !== '').length <= 2) { last4 = fm[1] || fm[2] || fm[3]; continue; }
+      const date = r[col.date] !== '' ? cellDate(r[col.date], X, yearFor) : null;
+      const amt = cellNum(r[col.val]);
+      if (!date || r[col.val] === '' || isNaN(amt)) continue;
+      let desc = String(r[col.desc] ?? '').trim();
+      if (!desc || /^(pagamento|pagto|pag\b|saldo anterior|total|credito de pagamento)/.test(norm(desc))) continue;
+      let n = 1, of = 1;
+      const pc = col.parc >= 0 ? String(r[col.parc]) : '';
+      let pm = /(\d{1,2})\s*(?:\/|de)\s*(\d{1,2})/.exec(pc) || /parc(?:ela)?\.?\s*(\d{1,2})\s*(?:\/|de)\s*(\d{1,2})/i.exec(desc) || /\s(\d{1,2})\/(\d{1,2})\s*$/.exec(desc);
+      if (pm && +pm[2] > 1 && +pm[1] >= 1 && +pm[1] <= +pm[2]) { n = +pm[1]; of = +pm[2]; desc = desc.replace(pm[0], '').replace(/\s*-?\s*parc(ela)?\.?\s*$/i, '').trim(); }
+      const cardCell = col.card >= 0 ? String(r[col.card]).match(/(\d{4})\D*$/) : null;
+      lines.push({ date, name: titleCase(desc), amount: round2(amt), n, of, last4: cardCell ? cardCell[1] : last4 });
+    }
+  }
+  if (!lines.length) throw new Error('Não encontrei compras nesta planilha. Ela precisa ter colunas de Data, Descrição e Valor.');
+  // algumas planilhas trazem compras como valores negativos: deixa compras positivas
+  const pos = lines.filter(l => l.amount > 0).reduce((s, l) => s + l.amount, 0), neg = -lines.filter(l => l.amount < 0).reduce((s, l) => s + l.amount, 0);
+  if (neg > pos) lines.forEach(l => l.amount = -l.amount);
+  return { kind: 'card', source: 'sheet', bank, due, total: total ?? round2(lines.reduce((s, l) => s + l.amount, 0)), limit: null, closingDay: null, dueDay: due ? +due.slice(8, 10) : null, consumos: null, paidPrev: null, lines };
 }

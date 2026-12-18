@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '7 · importar fatura pelo cartão';
+const APP_VERSION = '8 · fatura em PDF ou planilha';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
