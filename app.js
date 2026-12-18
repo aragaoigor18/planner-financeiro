@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '10 · sincronização automática';
+const APP_VERSION = '12 · sincronização sem configuração';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================

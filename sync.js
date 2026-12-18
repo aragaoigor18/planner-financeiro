@@ -176,21 +176,29 @@ function syncSection() {
     <div class="btns"><button class="btn outline" data-action="sync-off">Desligar</button><button class="btn primary" data-action="sync-now">Sincronizar agora</button></div>`);
 }
 function paintSync() { const slot = $('#sync-slot'); if (slot) slot.innerHTML = syncSection(); }
+// Projeto Firebase do app. Esta configuração é pública por natureza (identifica o projeto);
+// a proteção vem das regras (cada conta só acessa a própria pasta) e da criptografia com a sua senha.
+const DEFAULT_FB = { apiKey: 'AIzaSyBrtyaYUwxQO3R68x7bwpu7ljJ91zPaDpI', projectId: 'planner-sync-f5219' };
 function syncSetupSheet() {
   openSheet(`${sheetHead('Sincronização')}
     <form data-syncform="1">
-      <p class="small" style="line-height:1.5;margin:0 2px 12px">Cole a configuração do seu app web do Firebase (o bloco <b>firebaseConfig</b>). Ela fica só neste aparelho.</p>
-      ${field('Configuração do Firebase', `<textarea name="cfg" rows="5" placeholder='const firebaseConfig = { apiKey: "...", projectId: "...", ... }' required style="font-family:ui-monospace,monospace;font-size:12px"></textarea>`)}
+      <p class="small" style="line-height:1.5;margin:0 2px 12px">Seus dados vão criptografados para a nuvem e chegam sozinhos no outro aparelho.</p>
       ${field('E-mail (pode ser o seu Gmail)', `<input name="email" type="email" autocomplete="username" required>`)}
       ${field('Senha de sincronização (mínimo 8 caracteres)', `<input name="pass" type="password" minlength="8" autocomplete="new-password" required>`)}
       <p class="small" style="margin:0 2px 12px;line-height:1.5">Use a <b>mesma senha</b> no Mac e no iPhone. Ela criptografa seus dados e <b>não pode ser recuperada</b>: anote num lugar seguro.</p>
+      <details style="margin:0 2px 12px"><summary class="small">Avançado: usar outro projeto Firebase</summary>
+        ${field('Configuração do Firebase (opcional)', `<textarea name="cfg" rows="4" placeholder='const firebaseConfig = { apiKey: "...", projectId: "...", ... }' style="font-family:ui-monospace,monospace;font-size:12px"></textarea>`)}
+      </details>
       <div class="btns"><button class="btn primary">Ativar sincronização</button></div>
       <div id="sync-msg" class="small" style="margin-top:10px"></div>
     </form>`);
 }
 function parseFbConfig(txt) {
-  const get = k => { const m = new RegExp(k + '\\s*["\']?\\s*:\\s*["\']([^"\']+)["\']').exec(txt); return m && m[1]; };
-  const apiKey = get('apiKey'), projectId = get('projectId');
+  // tolera aspas curvas (Notas/iPhone), espaços e caracteres invisíveis
+  const t = String(txt).normalize('NFKC').replace(/[\u200B-\u200D\uFEFF\u00A0]/g, ' ');
+  const k = /AIza[0-9A-Za-z_-]{35}/.exec(t);
+  const p = /projectId\W+([a-z0-9-]{4,})/i.exec(t);
+  const apiKey = k && k[0], projectId = p && p[1].toLowerCase();
   if (!apiKey || !projectId) throw new Error('Não achei apiKey e projectId no texto colado.');
   return { apiKey, projectId };
 }
@@ -201,7 +209,7 @@ document.addEventListener('submit', async e => {
   const d = Object.fromEntries(new FormData(f));
   try {
     btn.disabled = true; msg.textContent = 'Conectando…';
-    const fb = parseFbConfig(d.cfg), email = d.email.trim().toLowerCase();
+    const fb = (d.cfg || '').trim() ? parseFbConfig(d.cfg) : DEFAULT_FB, email = d.email.trim().toLowerCase();
     const { encKey, authPass } = await deriveSecrets(email, d.pass);
     let a, created = false;
     try { a = await fbAuth(fb, 'signInWithPassword', email, authPass); }
@@ -228,7 +236,7 @@ document.addEventListener('submit', async e => {
   } catch (err) {
     console.error(err);
     const m = err.code === 'OPERATION_NOT_ALLOWED' ? 'Ative o login por E-mail/senha no Firebase (Authentication → Sign-in method).'
-      : /API key not valid|API_KEY_INVALID/.test(err.message) ? 'apiKey inválida: confira a configuração colada.'
+      : /API key not valid|API_KEY_INVALID/.test(err.message) ? 'apiKey inválida: confira a configuração colada (ela deve começar com AIza).'
       : err.message;
     if (!syncCfg() || !syncCfg().lastOk) saveSyncCfg(null);
     msg.innerHTML = `<span class="neg">${esc(m)}</span>`; btn.disabled = false;
