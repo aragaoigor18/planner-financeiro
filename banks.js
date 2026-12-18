@@ -462,7 +462,7 @@ async function handleImportFile(file) {
       const parc = res.lines.filter(l => l.of > 1).length;
       ui.pendingImport = { type: 'card', res, cardId: c ? c.id : null };
       const lastBuy = res.lines.map(l => l.date).sort().pop();
-      const ym = res.due ? ymOf(res.due) : ymAdd(ymOf(lastBuy), 1), again = res.due && c && state.invoices[`${c.id}:${ym}`];
+      const ym = res.due ? ymOf(res.due) : c && c.closingDay && c.dueDay ? invoiceYmFor(c, lastBuy) : ymAdd(ymOf(lastBuy), 1), again = res.due && c && state.invoices[`${c.id}:${ym}`];
       const ymSel = res.due ? '' : `<div style="margin-top:4px">${field('Fatura que vence em', `<select id="imp-ym">${[-3, -2, -1, 0, 1, 2].map(k => ymAdd(ym, k)).map(y => `<option value="${y}" ${y === ym ? 'selected' : ''}>${cap(monthYear(y))}</option>`).join('')}</select>`)}</div>`;
       st.innerHTML = card(`<div class="row"><span class="mc"><i></i><i></i></span><span class="grow strong">${res.bank !== 'outro' ? 'Fatura ' + esc(BANKS[res.bank].name) : res.source === 'sheet' ? 'Fatura em planilha' : 'Fatura do cartão'}</span></div>
         <div style="margin-top:10px">${field('Colocar no cartão', `<select id="imp-card">${state.cards.map(x => `<option value="${x.id}" ${c && x.id === c.id ? 'selected' : ''}>${esc(x.name)}${x.last4 ? ' · final ' + esc(x.last4) : ''}</option>`).join('')}<option value="" ${c ? '' : 'selected'}>+ Criar novo cartão</option></select>`)}</div>
@@ -507,7 +507,7 @@ function confirmImport() {
     const r = applyInvoiceImport(c, p.res);
     ui.pendingImport = null; closeSheet();
     ui.tab = 'cards'; ui.cardIdx = state.cards.indexOf(c); ui.cardYm = ymOf(p.res.due); render();
-    toast(`Fatura importada: ${r.n} lançamentos${r.paid ? ' · já paga ✓' : ''}`);
+    toast(`Fatura importada: ${r.n} lançamentos${r.paid ? ' · já paga ✓' : ''}${r.moved.length ? ` · substituiu a cópia de ${r.moved.map(monthYear).join(', ')}` : ''}`);
     return;
   }
   let acc = state.accounts.find(a => a.id === p.accId);
@@ -589,9 +589,40 @@ function importedInvoiceItems(c, ym) {
   }
   return items;
 }
+// Mesma fatura importada em outro mês (ou uma versão parcial dela)? Compara as compras.
+const txSig = t => `${t.date}|${round2(t.amount)}|${norm(t.name)}|${t.n}/${t.of}`;
+function sameInvoice(oldLines, newLines) {
+  if (!oldLines.length || !newLines.length) return false;
+  const pool = {}; for (const l of newLines) { const k = txSig(l); pool[k] = (pool[k] || 0) + 1; }
+  let hit = 0; for (const l of oldLines) { const k = txSig(l); if (pool[k]) { pool[k]--; hit++; } }
+  return hit >= Math.max(2, Math.ceil(oldLines.length * 0.6)) || (oldLines.length === 1 && hit === 1 && newLines.length === 1);
+}
+function removeImportedInvoice(cardId, ym) {
+  state.cardTx = state.cardTx.filter(t => !(t.cardId === cardId && t.ym === ym));
+  delete state.invoices[`${cardId}:${ym}`];
+  delete state.paid[`c:${cardId}:${ym}`];
+}
+// Limpa cópias que já existem: fica a versão do mês mais recente
+function dedupeImportedInvoices() {
+  let removed = 0;
+  for (const c of state.cards) {
+    const yms = Object.keys(state.invoices).filter(k => k.startsWith(c.id + ':')).map(k => k.split(':')[1]).sort();
+    for (let i = 0; i < yms.length; i++) {
+      const a = yms[i]; if (state.paid[`c:${c.id}:${a}`]) continue;
+      const la = state.cardTx.filter(t => t.cardId === c.id && t.ym === a);
+      if (yms.slice(i + 1).some(b => sameInvoice(la, state.cardTx.filter(t => t.cardId === c.id && t.ym === b)))) { removeImportedInvoice(c.id, a); removed++; }
+    }
+  }
+  return removed;
+}
 function applyInvoiceImport(card, res) {
   const ym = ymOf(res.due), today = todayStr();
   state.cardTx = state.cardTx.filter(t => !(t.cardId === card.id && t.ym === ym)); // reimportar substitui a fatura
+  const moved = [];
+  for (const k of Object.keys(state.invoices)) { // a mesma fatura já estava em outro mês: substitui
+    const [cid, y] = k.split(':'); if (cid !== card.id || y === ym || state.paid[`c:${k}`]) continue;
+    if (sameInvoice(state.cardTx.filter(t => t.cardId === card.id && t.ym === y), res.lines)) { removeImportedInvoice(card.id, y); moved.push(y); }
+  }
   const occ = {};
   for (const l of res.lines) {
     const base = `${l.date}|${l.amount}|${norm(l.name)}|${l.n}/${l.of}`;
@@ -618,8 +649,9 @@ function applyInvoiceImport(card, res) {
   const next = state.invoices[`${card.id}:${ymAdd(ym, 1)}`];
   if (next && next.paidPrev != null && next.paidPrev >= tot - 0.01 && !state.paid[key]) { state.paid[key] = true; paid = true; }
   save();
-  return { n: res.lines.length, paid };
+  return { n: res.lines.length, paid, moved };
 }
+function cleanupState() { try { if (dedupeImportedInvoices()) save(); } catch (e) { console.warn(e); } }
 function sheetCardTx(id) {
   const t = state.cardTx.find(x => x.id === id); if (!t) return;
   const c = state.cards.find(x => x.id === t.cardId);

@@ -129,7 +129,7 @@ async function syncNow(reason = '') {
     if (remote && remote.rev > base) {
       // o outro aparelho mudou algo
       const next = c.dirty ? mergeStates(state, remote.data) : Object.assign(blank(), remote.data);
-      sy.applying = true; state = next; localStorage.setItem(STORE, JSON.stringify(state)); sy.applying = false;
+      sy.applying = true; state = next; localStorage.setItem(STORE, JSON.stringify(state)); sy.applying = false; if (typeof dedupeImportedInvoices === 'function' && dedupeImportedInvoices()) { localStorage.setItem(STORE, JSON.stringify(state)); c.dirty = true; }
       c.rev = remote.rev;
       if (c.dirty) { await pushRemote(c, c.rev + 1); c.rev += 1; }
       c.dirty = false; saveSyncCfg(c);

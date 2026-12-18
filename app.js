@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '12 · sincronização sem configuração';
+const APP_VERSION = '13 · faturas sem duplicar';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -446,6 +446,7 @@ function viewCards() {
           <button class="btn outline" data-action="edit-card" data-id="${c.id}">Editar cartão</button>
           ${inv.total > 0 ? `<button class="btn primary" data-action="toggle-inv" data-key="${inv.key}">${inv.paid ? 'Desmarcar' : 'Marcar paga'}</button>` : ''}
         </div>
+        ${state.invoices[`${c.id}:${ym}`] ? `<button class="btn ghost" style="margin-top:8px;width:100%;color:var(--red)" data-action="del-imp-inv" data-id="${c.id}" data-ym="${ym}">Excluir fatura importada</button>` : ''}
       `)}
       <div class="quick">
         <button data-action="new" data-kind="expense" data-card="${c.id}"><span class="sq">${ic('cart')}</span>Nova compra</button>
@@ -745,6 +746,11 @@ document.addEventListener('click', e => {
     case 'pick-card': ui.cardIdx = +ds.i; ui.cardYm = null; render(); break;
     case 'inv-prev': ui.cardYm = ymAdd(ui.cardYm || openInvoiceYm(state.cards[ui.cardIdx]), -1); render(); break;
     case 'inv-next': ui.cardYm = ymAdd(ui.cardYm || openInvoiceYm(state.cards[ui.cardIdx]), 1); render(); break;
+    case 'del-imp-inv': {
+      if (!confirm(`Excluir a fatura importada de ${monthYear(ds.ym)}? As compras dela saem do planner (você pode importar de novo depois).`)) break;
+      removeImportedInvoice(ds.id, ds.ym); save(); render(); toast('Fatura excluída');
+      break;
+    }
     case 'toggle-inv': case 'toggle-paid': {
       const ev = findEv(ds.key); if (!ev) break;
       setPaid(ev, !ev.paid); closeSheet(); render();
@@ -840,5 +846,5 @@ document.addEventListener('submit', e => {
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
 
-document.addEventListener('DOMContentLoaded', () => typeof lockGate === 'function' ? lockGate(() => render()) : render());
+document.addEventListener('DOMContentLoaded', () => (typeof cleanupState === 'function' && cleanupState(), 0) || typeof lockGate === 'function' ? lockGate(() => render()) : render());
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
