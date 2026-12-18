@@ -581,7 +581,8 @@ function importedInvoiceItems(c, ym) {
     for (const t of state.cardTx) if (t.cardId === c.id && t.ym === ym) items.push({ e: ctxEntry(t), p: { amount: t.amount, n: t.n, of: t.of }, imp: t.id });
   } else {
     // parcelas que ainda vão cair: projeta a partir da última fatura importada antes deste mês
-    const prev = imported.filter(y => y < ym).sort().pop();
+    // (só para faturas que ainda vão vencer: fatura passada que não foi importada não é inventada)
+    const prev = cardDue(c, ym) >= todayStr() ? imported.filter(y => y < ym).sort().pop() : null;
     if (prev) for (const t of state.cardTx) {
       if (t.cardId !== c.id || t.ym !== prev || t.of <= t.n) continue;
       const k = monthsBetween(prev, ym);

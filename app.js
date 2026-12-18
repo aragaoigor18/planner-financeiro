@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '21 · mudar mês de qualquer fatura';
+const APP_VERSION = '22 · sem faturas previstas no passado';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -134,11 +134,12 @@ function invoice(c, ym) {
   }
   items.push(...impd);
   items.sort((a, b) => b.e.date.localeCompare(a.e.date));
+  if ((state.skipInv || {})[`c:${c.id}:${ym}`]) items.length = 0; // fatura marcada como inexistente
   const imp = state.invoices[`${c.id}:${ym}`];
-  const total = imp ? imp.total : Math.round(items.reduce((s, x) => s + x.p.amount, 0) * 100) / 100;
+  const total = !items.length && !imp ? 0 : imp ? imp.total : Math.round(items.reduce((s, x) => s + x.p.amount, 0) * 100) / 100;
   const key = `c:${c.id}:${ym}`;
   const t = todayStr(), closing = cardClosing(c, ym), due = cardDue(c, ym);
-  const status = state.paid[key] ? 'paga' : total <= 0 && t >= closing ? 'sem compras' : t >= closing ? (t > due ? 'vencida' : 'fechada') : 'aberta';
+  const status = state.paid[key] ? 'paga' : !imp && items.length && items.every(x => x.proj) ? 'prevista' : total <= 0 && t >= closing ? 'sem compras' : t >= closing ? (t > due ? 'vencida' : 'fechada') : 'aberta';
   return { ym, items, total, key, due, closing, paid: !!state.paid[key], status };
 }
 const openInvoiceYm = c => invoiceYmFor(c, todayStr());
@@ -464,7 +465,8 @@ function viewCards() {
         </div>
         ${inv.total > 0 ? `<div class="small" style="margin:14px 2px 6px">Mudar mês desta fatura (vencimento errado)</div>
           <div class="btns" style="margin-top:0"><button class="btn outline" data-action="move-inv" data-id="${c.id}" data-ym="${ym}" data-to="${ymAdd(ym, -1)}">${ic('left')} ${monthLabel(ymAdd(ym, -1))}</button><button class="btn outline" data-action="move-inv" data-id="${c.id}" data-ym="${ym}" data-to="${ymAdd(ym, 1)}">${monthLabel(ymAdd(ym, 1))} ${ic('right')}</button></div>` : ''}
-        ${state.invoices[`${c.id}:${ym}`] ? `<button class="btn ghost" style="margin-top:8px;width:100%;color:var(--red)" data-action="del-imp-inv" data-id="${c.id}" data-ym="${ym}">Excluir fatura importada</button>` : ''}
+        ${state.invoices[`${c.id}:${ym}`] ? `<button class="btn ghost" style="margin-top:8px;width:100%;color:var(--red)" data-action="del-imp-inv" data-id="${c.id}" data-ym="${ym}">Excluir fatura importada</button>`
+          : inv.total > 0 ? `<button class="btn ghost" style="margin-top:8px;width:100%;color:var(--red)" data-action="skip-inv" data-key="${inv.key}" data-id="${c.id}" data-ym="${ym}">Esta fatura não existe: excluir</button>` : ''}
       `)}
       <div class="quick">
         <button data-action="new" data-kind="expense" data-card="${c.id}"><span class="sq">${ic('cart')}</span>Nova compra</button>
