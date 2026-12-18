@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '13 · faturas sem duplicar';
+const APP_VERSION = '14 · excluir fatura pelo Início';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -94,7 +94,7 @@ const CARD_COLORS = ['#EC7000', '#1E1B6E', '#2B2B2E', '#8A05BE', '#0B7A4B', '#B4
 
 // ================= Estado =================
 const blank = () => ({
-  v: 2, profile: { name: '', fullName: '', balance: 0 }, cards: [], recurring: [], entries: [], accounts: [], tx: [], catMemory: {}, cardTx: [], invoices: {},
+  v: 2, profile: { name: '', fullName: '', balance: 0 }, cards: [], recurring: [], entries: [], accounts: [], tx: [], catMemory: {}, cardTx: [], invoices: {}, skipInv: {},
   paid: {}, overrides: {}, hidden: false,
 });
 let state = load();
@@ -142,7 +142,7 @@ function cardUsed(c) {
   const o = openInvoiceYm(c);
   for (let k = -3; k <= 36; k++) {
     const ym = ymAdd(o, k);
-    if (state.paid[`c:${c.id}:${ym}`]) continue;
+    if (state.paid[`c:${c.id}:${ym}`] || (state.skipInv || {})[`c:${c.id}:${ym}`]) continue;
     s += invoice(c, ym).items.reduce((a, x) => a + x.p.amount, 0);
   }
   return Math.round(s * 100) / 100;
@@ -160,7 +160,7 @@ function eventsOf(ym) {
   }
   for (const c of state.cards) {
     const inv = invoice(c, ym);
-    if (inv.total > 0) ev.push({ key: inv.key, date: inv.due, name: `Fatura ${c.name}`, amount: inv.total, kind: 'expense', type: 'card', category: 'cartao', ref: c.id, ym, accountId: c.payAccountId, paid: inv.paid });
+    if (inv.total > 0 && !(state.skipInv || {})[inv.key]) ev.push({ key: inv.key, date: inv.due, name: `Fatura ${c.name}`, amount: inv.total, kind: 'expense', type: 'card', category: 'cartao', ref: c.id, ym, accountId: c.payAccountId, paid: inv.paid });
   }
   for (const e of state.entries) {
     if (e.cardId || ymOf(e.date) !== ym) continue;
@@ -595,6 +595,7 @@ function sheetEvent(ev) {
       ${ev.type === 'entry' ? `<button class="btn outline" data-action="edit-entry" data-id="${ev.ref}">Editar</button>` : ''}
     </div>
     <div class="btns"><button class="btn primary" data-action="toggle-paid" data-key="${ev.key}">${ev.paid ? 'Desmarcar' : inc ? 'Marcar como recebido' : 'Marcar como pago'}</button></div>
+    ${ev.type === 'card' && !ev.paid ? `<button class="btn ghost" style="width:100%;margin-top:6px;color:var(--red)" data-action="skip-inv" data-key="${ev.key}" data-id="${ev.ref}" data-ym="${ev.ym}">Esta fatura não existe: excluir</button>` : ''}
     <p class="small" style="text-align:center;margin-top:10px">${ev.paid ? 'Desmarcar devolve o valor ao saldo.' : `Ao marcar, o saldo em conta é ${inc ? 'somado' : 'descontado'} automaticamente.`}</p>`);
 }
 function sheetBalance() {
@@ -746,6 +747,13 @@ document.addEventListener('click', e => {
     case 'pick-card': ui.cardIdx = +ds.i; ui.cardYm = null; render(); break;
     case 'inv-prev': ui.cardYm = ymAdd(ui.cardYm || openInvoiceYm(state.cards[ui.cardIdx]), -1); render(); break;
     case 'inv-next': ui.cardYm = ymAdd(ui.cardYm || openInvoiceYm(state.cards[ui.cardIdx]), 1); render(); break;
+    case 'skip-inv': {
+      if (!confirm('Excluir esta fatura do planner? Ela deixa de aparecer em Vencidos, no calendário e no saldo previsto.')) break;
+      if (state.invoices[`${ds.id}:${ds.ym}`]) removeImportedInvoice(ds.id, ds.ym);
+      (state.skipInv ||= {})[ds.key] = true;
+      save(); closeSheet(); render(); toast('Fatura excluída');
+      break;
+    }
     case 'del-imp-inv': {
       if (!confirm(`Excluir a fatura importada de ${monthYear(ds.ym)}? As compras dela saem do planner (você pode importar de novo depois).`)) break;
       removeImportedInvoice(ds.id, ds.ym); save(); render(); toast('Fatura excluída');

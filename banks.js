@@ -604,14 +604,16 @@ function removeImportedInvoice(cardId, ym) {
 }
 // Limpa cópias que já existem: fica a versão do mês mais recente
 function dedupeImportedInvoices() {
+  // compara todas as faturas importadas, inclusive de cartões diferentes (ex.: dois cartões "Santander")
+  const all = Object.keys(state.invoices).map(k => { const [cid, ym] = k.split(':'); return { cid, ym, at: state.invoices[k].importedAt || '' }; })
+    .filter(x => state.cards.some(c => c.id === x.cid))
+    .sort((a, b) => a.ym.localeCompare(b.ym) || a.at.localeCompare(b.at));
+  const lines = x => state.cardTx.filter(t => t.cardId === x.cid && t.ym === x.ym);
   let removed = 0;
-  for (const c of state.cards) {
-    const yms = Object.keys(state.invoices).filter(k => k.startsWith(c.id + ':')).map(k => k.split(':')[1]).sort();
-    for (let i = 0; i < yms.length; i++) {
-      const a = yms[i]; if (state.paid[`c:${c.id}:${a}`]) continue;
-      const la = state.cardTx.filter(t => t.cardId === c.id && t.ym === a);
-      if (yms.slice(i + 1).some(b => sameInvoice(la, state.cardTx.filter(t => t.cardId === c.id && t.ym === b)))) { removeImportedInvoice(c.id, a); removed++; }
-    }
+  for (let i = 0; i < all.length; i++) {
+    const a = all[i]; if (state.paid[`c:${a.cid}:${a.ym}`]) continue;
+    const la = lines(a);
+    if (all.slice(i + 1).some(b => state.invoices[`${b.cid}:${b.ym}`] && sameInvoice(la, lines(b)))) { removeImportedInvoice(a.cid, a.ym); removed++; }
   }
   return removed;
 }
