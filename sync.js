@@ -80,7 +80,13 @@ async function fsSet(c, path, fields) {
 const fsErr = j => { const m = j.error && (j.error.status || j.error.message) || 'erro'; return m === 'PERMISSION_DENIED' ? 'Sem permissão no Firestore: confira as regras de segurança.' : m === 'NOT_FOUND' ? 'Banco Firestore não encontrado: crie o banco no projeto.' : 'Firebase: ' + m; };
 const sv = s => ({ stringValue: s }), iv = n => ({ integerValue: String(n) });
 
-async function pullRemote(c, onlyIfNewerThan = -1) {
+async function pullRemote(c, onlyIfNewerThan = -1, tries = 4) {
+  for (let i = 1; ; i++) {
+    try { return await pullOnce(c, onlyIfNewerThan); }
+    catch (e) { if (!/em andamento/.test(e.message) || i >= tries) throw e; await new Promise(r => setTimeout(r, 1500 * i)); }
+  }
+}
+async function pullOnce(c, onlyIfNewerThan) {
   const meta = await fsGet(c, 'sync/meta');
   if (!meta) return null;
   const rev = +meta.rev.integerValue, n = +meta.chunks.integerValue;
