@@ -1,0 +1,480 @@
+'use strict';
+/* Contas bancárias, importação de extratos (PDF/OFX) e tela Extrato.
+   Tudo é processado no aparelho: o arquivo nunca sai do navegador. */
+
+const BANKS = {
+  itau: { name: 'Itaú', color: '#EC7000', code: '341' },
+  santander: { name: 'Santander', color: '#CC0000', code: '033' },
+  mercadopago: { name: 'Mercado Pago', color: '#009EE3', code: '323' },
+  nubank: { name: 'Nubank', color: '#820AD1', code: '260' },
+  inter: { name: 'Inter', color: '#FF7A00', code: '077' },
+  bb: { name: 'Banco do Brasil', color: '#F8D117', code: '001' },
+  caixa: { name: 'Caixa', color: '#005CA9', code: '104' },
+  bradesco: { name: 'Bradesco', color: '#CC092F', code: '237' },
+  outro: { name: 'Outro banco', color: '#55565C', code: '' },
+};
+const TX_TYPES = {
+  pix: { name: 'Pix', icon: 'pix' },
+  debito: { name: 'Compras no débito/saldo', icon: 'cart' },
+  boleto: { name: 'Boletos e contas', icon: 'barcode' },
+  fatura: { name: 'Pagamento de fatura', icon: 'card' },
+  tarifa: { name: 'Tarifas e seguros', icon: 'tag' },
+  rendimento: { name: 'Rendimentos', icon: 'income' },
+  transferencia: { name: 'Transferências', icon: 'repeat' },
+  outros: { name: 'Outros', icon: 'tag' },
+};
+P.pix = '<path d="M12 2.8 21.2 12 12 21.2 2.8 12Z"/><path d="M8 12l4-4 4 4-4 4Z"/>';
+P.bank = '<path d="M3 9.5 12 4l9 5.5"/><path d="M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 20h18"/>';
+P.gear = '<circle cx="12" cy="12" r="3"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"/>';
+
+const norm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+const round2 = v => Math.round(v * 100) / 100;
+const hashStr = s => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); };
+const titleCase = s => /[a-z]/.test(s) ? s : s.toLowerCase().replace(/(^|[\s/(.-])([a-zà-ú])/g, (m, a, b) => a + b.toUpperCase()).replace(/\b(De|Da|Do|Dos|Das|E)\b/g, w => w.toLowerCase());
+function parseBR(s) {
+  s = String(s).replace(/[^\d,.-]/g, '');
+  if (!/\d/.test(s)) return NaN;
+  const neg = s.includes('-'); s = s.replace(/-/g, '');
+  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+  return (neg ? -1 : 1) * parseFloat(s);
+}
+
+// ---------- Classificação ----------
+function classify(text) {
+  const d = norm(text);
+  if (/fatura|cartao credito|cartao de credito/.test(d)) return 'fatura';
+  if (/rendimento|remuneracao/.test(d)) return 'rendimento';
+  if (/tarifa|tar pacote|anuidade|\biof\b|juros|seguro/.test(d)) return 'tarifa';
+  if (/boleto|titulo|convenio|debito automatico/.test(d)) return 'boleto';
+  if (/compra debito|compra no debito|compra com cartao de debito|debito visa|debito master|elo debito/.test(d)) return 'debito';
+  if (/\bpix\b/.test(d)) return 'pix';
+  if (/^pagamento( em loja fisica)?\b|^compra\b/.test(d)) return 'debito';
+  if (/\bted\b|\bdoc\b|transf/.test(d)) return 'transferencia';
+  return 'outros';
+}
+const CAT_RULES = [
+  ['salario', /salario|folha de pag|pagto salario|vencimentos/],
+  ['assinaturas', /netflix|spotify|youtube|apple\.com|amazon ?prime|disney|hbo|max\.com|chatgpt|openai|adobe|deezer|globoplay|melimais|google one|icloud/],
+  ['telefone', /telefonica|\bvivo\b|\bclaro\b|\btim\b|\boi\b|internet|net servicos/],
+  ['contas', /agua|saneamento|energisa|enel|neoenergia|coelba|cemig|light |copel|celpe|cosern|gas natural|comgas/],
+  ['saude', /farmac|drogaria|droga|unimed|hapvida|amil|bradesco saude|clinica|laborat|hospital|odonto|medic/],
+  ['transporte', /uber|\b99\b|99app|cabify|posto|combust|shell|ipiranga|petrobras|estaciona|sem parar|veloe|detran/],
+  ['alimentacao', /ifood|ifd\*|restaurante|lanche|burger|pizza|arcos dourados|mcdonald|bk |padaria|cafe|bar |churras|sushi|delivery/],
+  ['mercado', /supermerc|hipermerc|\bmercado\b(?! ?pago| ?livre)|atacad|assai|carrefour|pao de acucar|hortifruti|acougue|carne/],
+  ['educacao', /escola|faculdade|colegio|curso|udemy|kiwify|hotmart|alura/],
+  ['moradia', /aluguel|condominio|imobili|iptu/],
+  ['lazer', /cinema|ingresso|sympla|steam|playstation|xbox|show|viagem|hotel|airbnb|booking/],
+];
+function guessCategory(text, amount, name) {
+  const learned = state.catMemory && state.catMemory[norm(name || text)];
+  if (learned) return learned;
+  const d = norm(text);
+  for (const [cat, re] of CAT_RULES) if (re.test(d)) return cat;
+  return amount > 0 ? 'outros' : 'outros';
+}
+const LABELS = ['pix recebido', 'pix enviado', 'pagamento de pix qr code', 'pagamento de pix', 'pix qr code', 'pagamento de fatura', 'pagamento cartao credito bce', 'pagamento cartao credito',
+  'compra debito', 'compra no debito', 'pagamento de tarifa', 'pagamento de seguro', 'pagamento de boleto outros bancos', 'pagamento de boleto', 'pagamento de titulo',
+  'pagamento em loja fisica', 'remuneracao aplicacao automatica', 'rendimentos', 'transferencia recebida', 'transferencia enviada', 'ted recebida', 'ted enviada', 'saida', 'entrada', 'pagamento'];
+function splitLabel(text) {
+  const t = text.replace(/\s+/g, ' ').trim(), n = norm(t);
+  for (const l of LABELS) {
+    if (n.startsWith(l + ' ') || n === l) return [t.slice(0, l.length), t.slice(l.length).trim()];
+    if (n.endsWith(' ' + l)) return [t.slice(t.length - l.length), t.slice(0, t.length - l.length).trim()];
+  }
+  return ['', t];
+}
+
+// ---------- Leitura de PDF (pdf.js carregado sob demanda) ----------
+const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';
+let _pdfjs;
+async function loadPdfjs() {
+  if (!_pdfjs) {
+    _pdfjs = await import(PDFJS + 'pdf.min.mjs');
+    _pdfjs.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.mjs';
+  }
+  return _pdfjs;
+}
+async function pdfPages(buf) {
+  const pdfjs = await loadPdfjs();
+  const doc = await pdfjs.getDocument({ data: buf }).promise;
+  const pages = [];
+  for (let p = 1; p <= doc.numPages; p++) {
+    const tc = await (await doc.getPage(p)).getTextContent();
+    const rows = [];
+    for (const it of tc.items) {
+      if (!it.str.trim()) continue;
+      const y = it.transform[5], x = it.transform[4];
+      let r = rows.find(r => Math.abs(r.y - y) <= 2.5);
+      if (!r) { r = { y, items: [] }; rows.push(r); }
+      r.items.push({ x, w: it.width || 0, s: it.str });
+    }
+    rows.sort((a, b) => b.y - a.y);
+    rows.forEach(r => r.items.sort((a, b) => a.x - b.x));
+    pages.push(rows);
+  }
+  return pages;
+}
+// junta pedaços de texto; letras quebradas pelo PDF ("ARAG","Ã","O") voltam a ser uma palavra
+function joinItems(items) {
+  let out = '', prev = null;
+  for (const i of items) {
+    if (prev) out += (i.x - (prev.x + prev.w) > 1.2) ? ' ' : '';
+    out += i.s; prev = i;
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+const rowText = r => joinItems(r.items);
+
+function detectKind(allText) {
+  const t = norm(allText);
+  if (/total a pagar|pagamento minimo|resumo da fatura/.test(t) && /fatura/.test(t)) return { kind: 'card' };
+  if (/id da operacao/.test(t)) return { kind: 'account', bank: 'mercadopago' };
+  if (/extrato conta corrente|lancamentos futuros/.test(t) || /\bitau\b/.test(t)) return { kind: 'account', bank: 'itau' };
+  if (/santander|detalhe dos movimentos/.test(t)) return { kind: 'account', bank: 'santander' };
+  return { kind: 'account', bank: null };
+}
+
+function parseStatementRows(pages) {
+  // 1) localizar o cabeçalho da tabela (Data ... Valor ... Saldo)
+  let head = null;
+  for (const rows of pages) for (const r of rows) {
+    const s = r.items.map(i => norm(i.s));
+    const vi = s.findIndex(x => x.startsWith('valor')), si = s.findIndex(x => x.startsWith('saldo'));
+    if (s.includes('data') && vi >= 0 && si > vi) {
+      const di = s.findIndex(x => x.startsWith('descri'));
+      const li = s.findIndex(x => x.startsWith('lanca'));
+      head = { valorX: r.items[vi].x, saldoX: r.items[si].x, descX: di >= 0 ? r.items[di].x : null, typeX: li >= 0 ? r.items[li].x : null };
+      break;
+    }
+    if (head) break;
+  }
+  if (!head) throw new Error('Não encontrei a tabela de lançamentos neste PDF.');
+  const split = (head.valorX + head.saldoX) / 2, descMin = 70, descMax = head.valorX - 40;
+  const twoCols = head.typeX != null && head.descX != null && head.typeX < head.descX - 50;
+  const DATE = /^(\d{2})[/-](\d{2})[/-](\d{4})$/;
+  const txs = [], balances = [];
+  for (const rows of pages) {
+    const anchors = [], orphans = [];
+    for (const r of rows) {
+      const first = r.items[0], m = first.x < 80 && DATE.exec(first.s.trim());
+      const desc = r.items.filter(i => i.x >= descMin && i.x < descMax);
+      if (m) {
+        const date = `${m[3]}-${m[2]}-${m[1]}`;
+        const amtI = r.items.filter(i => i.x >= descMax && i.x < split), balI = r.items.filter(i => i.x >= split);
+        const amount = amtI.length ? parseBR(amtI.map(i => i.s).join('')) : NaN;
+        const bal = balI.length ? parseBR(balI.map(i => i.s).join('')) : NaN;
+        if (!isNaN(bal)) balances.push({ date, bal });
+        if (!isNaN(amount)) anchors.push({ y: r.y, date, amount, parts: [{ y: r.y, items: desc }] });
+      } else if (desc.length) {
+        const t = norm(rowText(r));
+        if (!/^(data|detalhe|extrato|saldo|lancamentos|saidas futuras|entradas futuras)\b/.test(t)) orphans.push({ y: r.y, items: desc });
+      }
+    }
+    for (const o of orphans) {
+      let best = null, bd = 21;
+      for (const a of anchors) { const d = Math.abs(a.y - o.y); if (d < bd) { bd = d; best = a; } }
+      if (best) best.parts.push(o);
+    }
+    for (const a of anchors) {
+      a.parts.sort((p, q) => q.y - p.y);
+      let label, name, extId = null;
+      const all = a.parts.flatMap(p => p.items);
+      const idItem = all.find(i => /^\d{9,}$/.test(i.s.trim()));
+      if (idItem) extId = idItem.s.trim();
+      const keep = items => items.filter(i => i !== idItem);
+      if (twoCols) {
+        label = a.parts.map(p => joinItems(keep(p.items).filter(i => i.x < head.descX - 5))).filter(Boolean).join(' ');
+        name = a.parts.map(p => joinItems(keep(p.items).filter(i => i.x >= head.descX - 5))).filter(Boolean).join(' ');
+      } else {
+        [label, name] = splitLabel(a.parts.map(p => joinItems(keep(p.items))).filter(Boolean).join(' '));
+      }
+      txs.push({ date: a.date, amount: round2(a.amount), label: titleCase(label || ''), name: titleCase(name || label || 'Lançamento'), extId });
+    }
+  }
+  // saldo de fechamento de cada dia (respeitando a ordem do documento)
+  let balance = null, balanceDate = null;
+  if (balances.length) {
+    const desc = balances[0].date > balances[balances.length - 1].date;
+    const byDay = {};
+    for (const b of (desc ? [...balances].reverse() : balances)) byDay[b.date] = b.bal; // fica o último do dia
+    const days = Object.keys(byDay).sort().map(d => ({ date: d, bal: byDay[d] }));
+    // alguns bancos (Itaú) mostram saldo negativo só em vermelho, sem o "-": corrige pela sequência
+    const sumBetween = (a, b) => round2(txs.filter(t => t.date > a && t.date <= b).reduce((s, t) => s + t.amount, 0));
+    for (let i = 1; i < days.length; i++) {
+      const s = sumBetween(days[i - 1].date, days[i].date);
+      if (i === 1 && Math.abs(days[0].bal + s - days[1].bal) > 0.009 && Math.abs(-days[0].bal + s - days[1].bal) < 0.01) days[0].bal = -days[0].bal;
+      const exp = round2(days[i - 1].bal + s);
+      if (Math.abs(exp - days[i].bal) > 0.009 && Math.abs(exp + days[i].bal) < 0.01) days[i].bal = -days[i].bal;
+    }
+    const last = days[days.length - 1];
+    balance = last.bal; balanceDate = last.date;
+  }
+  return { txs, balance, balanceDate };
+}
+function findHolder(rows) {
+  for (const r of rows.slice(0, 8)) {
+    const t = rowText(r);
+    if (/^[A-Za-zÀ-ú ]+$/.test(t) && t.trim().split(/\s+/).length >= 3 && !/extrato|conta|saldo|ag[eê]ncia|detalhe/i.test(t)) return titleCase(t.trim());
+  }
+  return null;
+}
+
+// ---------- OFX ----------
+function parseOfx(text) {
+  const get = (blk, tag) => { const m = new RegExp('<' + tag + '>([^<\\r\\n]*)', 'i').exec(blk); return m ? m[1].trim() : ''; };
+  const ofxDate = d => `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`;
+  const txs = [];
+  for (const m of text.matchAll(/<STMTTRN>([\s\S]*?)(?=<\/STMTTRN>|<STMTTRN>|<\/BANKTRANLIST>)/gi)) {
+    const b = m[1], d = get(b, 'DTPOSTED');
+    if (!d) continue;
+    const raw = [get(b, 'NAME'), get(b, 'MEMO')].filter(Boolean).join(' ');
+    const [label, name] = splitLabel(raw);
+    txs.push({ date: ofxDate(d), amount: round2(parseFloat(get(b, 'TRNAMT').replace(',', '.'))), label: titleCase(label), name: titleCase(name || raw), extId: get(b, 'FITID') || null });
+  }
+  const lb = /<LEDGERBAL>([\s\S]*?)<\/LEDGERBAL>/i.exec(text);
+  const balance = lb ? parseFloat(get(lb[1], 'BALAMT').replace(',', '.')) : null;
+  const balanceDate = lb && get(lb[1], 'DTASOF') ? ofxDate(get(lb[1], 'DTASOF')) : null;
+  const code = get(text, 'BANKID').replace(/^0+(?=\d{3})/, '').padStart(3, '0');
+  const bank = Object.keys(BANKS).find(k => BANKS[k].code && BANKS[k].code === code) || null;
+  return { kind: 'account', bank, txs, balance, balanceDate, holder: null };
+}
+
+async function readStatement(file) {
+  const name = file.name.toLowerCase();
+  if (name.endsWith('.ofx') || name.endsWith('.qfx')) return parseOfx(await file.text());
+  if (!name.endsWith('.pdf')) throw new Error('Use um arquivo PDF ou OFX do extrato.');
+  const pages = await pdfPages(await file.arrayBuffer());
+  const all = pages.map(rows => rows.map(rowText).join('\n')).join('\n');
+  const det = detectKind(all);
+  if (det.kind === 'card') return { kind: 'card' };
+  const res = parseStatementRows(pages);
+  return { kind: 'account', bank: det.bank, holder: pages[0] ? findHolder(pages[0]) : null, ...res };
+}
+
+// ---------- Aplicar importação ----------
+function isOwnTransfer(text) {
+  const full = norm(state.profile.fullName);
+  if (!full) return false;
+  const key = full.split(' ').slice(0, 2).join(' ');
+  return key.includes(' ') && norm(text).includes(key);
+}
+function applyImport(acc, res) {
+  const today = todayStr();
+  const seen = new Set(state.tx.filter(t => t.accountId === acc.id).map(t => t.id));
+  const occ = {}, added = [];
+  let skipped = 0;
+  for (const t of res.txs) {
+    if (t.date > today) continue; // lançamentos futuros/agendados ficam de fora
+    const base = t.extId ? 'x' + t.extId : `${t.date}|${t.amount}|${norm(t.label + t.name).replace(/\s/g, '')}`;
+    occ[base] = (occ[base] || 0) + 1;
+    const id = acc.id + '-' + hashStr(base + '#' + occ[base]);
+    if (seen.has(id)) { skipped++; continue; }
+    const text = `${t.label} ${t.name}`;
+    const type = classify(text);
+    const tx = { id, accountId: acc.id, date: t.date, label: t.label, name: t.name, amount: t.amount, type,
+      category: guessCategory(text, t.amount, t.name), own: (type === 'pix' || type === 'transferencia') && isOwnTransfer(t.name) };
+    state.tx.push(tx); added.push(tx); seen.add(id);
+  }
+  if (res.balance != null && !isNaN(res.balance) && (!acc.balanceDate || (res.balanceDate || today) >= acc.balanceDate)) {
+    acc.balance = round2(res.balance); acc.balanceDate = res.balanceDate || today;
+  }
+  const matched = reconcile(added);
+  save();
+  return { added: added.length, skipped, matched };
+}
+// Marca como pagas as contas/faturas do planner que aparecem no extrato (mesmo valor, até 7 dias de diferença).
+function reconcile(txs) {
+  if (!txs.length) return 0;
+  const months = new Set(txs.map(t => ymOf(t.date)));
+  let n = 0;
+  for (const ym of months) for (const ev of eventsOf(ym)) {
+    if (ev.paid) continue;
+    const want = ev.kind === 'income' ? ev.amount : -ev.amount;
+    const t = txs.find(t => !t.matched && Math.abs(t.amount - want) < 0.01 && Math.abs(toDate(t.date) - toDate(ev.date)) <= 7 * 864e5);
+    if (t) { t.matched = ev.key; state.paid[ev.key] = true; n++; }
+  }
+  return n;
+}
+
+// ---------- Saldos ----------
+const hasAccounts = () => state.accounts.length > 0;
+const totalBalance = () => hasAccounts() ? round2(state.accounts.reduce((s, a) => s + (a.balance || 0), 0)) : state.profile.balance;
+function adjustBalance(delta, accountId) {
+  if (hasAccounts()) {
+    const a = state.accounts.find(x => x.id === accountId) || state.accounts[0];
+    a.balance = round2((a.balance || 0) + delta);
+  } else state.profile.balance = round2(state.profile.balance + delta);
+}
+const accName = id => { const a = state.accounts.find(x => x.id === id); return a ? a.name : ''; };
+const bankDot = (bank, size = 10) => `<i style="display:inline-block;width:${size}px;height:${size}px;border-radius:50%;background:${(BANKS[bank] || BANKS.outro).color};flex:none"></i>`;
+function accountTile(a) {
+  return `<button class="item" data-action="edit-acc" data-id="${a.id}">
+    <div class="ic" style="background:${(BANKS[a.bank] || BANKS.outro).color}1A;color:${(BANKS[a.bank] || BANKS.outro).color}">${ic('bank')}</div>
+    <div class="grow"><div class="t">${esc(a.name)}</div><div class="s">${a.balanceDate ? 'Saldo em ' + shortDate(a.balanceDate) : 'Saldo informado'}</div></div>
+    <div class="v ${a.balance < 0 ? 'neg' : ''}">${money(a.balance)}</div></button>`;
+}
+
+// ---------- Movimentação do mês ----------
+function contaTxOfMonth(ym, accId) {
+  const list = state.tx.filter(t => ymOf(t.date) === ym && (!accId || t.accountId === accId));
+  // lançamentos manuais fora do cartão também aparecem na conta
+  for (const e of state.entries) {
+    if (e.cardId || ymOf(e.date) !== ym || !state.paid['e:' + e.id]) continue;
+    if (accId && e.accountId !== accId) continue;
+    list.push({ id: 'm-' + e.id, manual: e.id, accountId: e.accountId, date: e.date, label: 'Lançamento manual', name: e.name, amount: e.kind === 'income' ? e.amount : -e.amount, type: 'outros', category: e.category });
+  }
+  return list.sort((a, b) => b.date.localeCompare(a.date));
+}
+function contaSummary(list) {
+  const s = { in: 0, out: 0, fatura: 0, own: 0, byType: {} };
+  for (const t of list) {
+    if (t.own) { s.own += Math.abs(t.amount); continue; }
+    if (t.type === 'fatura' && t.amount < 0) { s.fatura += -t.amount; continue; }
+    if (t.amount >= 0) s.in += t.amount;
+    else { s.out += -t.amount; s.byType[t.type] = (s.byType[t.type] || 0) - t.amount; }
+  }
+  for (const k in s) if (typeof s[k] === 'number') s[k] = round2(s[k]);
+  return s;
+}
+function creditOfMonth(ym) {
+  return state.cards.map(c => ({ c, inv: invoice(c, ym) }));
+}
+
+function txRow(t) {
+  const tt = TX_TYPES[t.type] || TX_TYPES.outros, inc = t.amount > 0;
+  const sub = [t.label || tt.name, !ui.extAcc && t.accountId ? accName(t.accountId) : ''].filter(Boolean).join(' · ');
+  return `<button class="item" data-tx="${esc(t.id)}">
+    <div class="ic ${inc ? 'inc' : ''} ${t.own ? 'done' : ''}">${ic(t.own ? 'repeat' : tt.icon)}</div>
+    <div class="grow"><div class="s" style="margin:0 0 2px">${esc(sub)}</div><div class="t">${esc(t.name)}</div>
+      ${t.own || (t.category && t.category !== 'outros') ? `<div class="s">${t.own ? 'Entre suas contas' : (CATS[t.category] || CATS.outros).name}</div>` : ''}</div>
+    <div class="v ${inc ? 'pos' : ''}">${inc ? '+ ' : '- '}${money(Math.abs(t.amount))}</div></button>`;
+}
+const dayHeader = d => `<div class="small strong" style="color:var(--text);margin:14px 0 2px">${dayLabel(d)}</div>`;
+
+function viewExt() {
+  const ym = ui.extYm, mode = ui.extMode;
+  const months = `<div class="monthnav">
+      <button class="icon-btn" data-action="ext-prev" aria-label="Mês anterior">${ic('left')}</button>
+      <h2>${monthYear(ym)}</h2>
+      <button class="icon-btn" data-action="ext-next" aria-label="Próximo mês">${ic('right')}</button></div>`;
+  const seg = `<div class="seg" style="margin:6px 0 4px"><button class="${mode === 'conta' ? 'on' : ''}" data-action="ext-mode" data-v="conta">Conta corrente</button><button class="${mode === 'credito' ? 'on' : ''}" data-action="ext-mode" data-v="credito">Cartão de crédito</button></div>`;
+  let body;
+  if (mode === 'conta') {
+    if (!hasAccounts()) {
+      body = card(`<div class="empty">Cadastre suas contas e importe o extrato (PDF ou OFX) para ver Pix, débito, transferências e boletos separados do cartão.</div>
+        <div class="btns"><button class="btn primary" data-action="import">Importar extrato</button><button class="btn outline" data-action="new-acc">Adicionar conta</button></div>`);
+    } else {
+      const list = contaTxOfMonth(ym, ui.extAcc), s = contaSummary(list);
+      const chips = `<div class="chips" style="margin-top:10px"><button class="chip ${!ui.extAcc ? 'on' : ''}" data-action="ext-acc" data-id="">Todas</button>${state.accounts.map(a => `<button class="chip ${ui.extAcc === a.id ? 'on' : ''}" data-action="ext-acc" data-id="${a.id}">${bankDot(a.bank, 9)}${esc(a.name)}</button>`).join('')}</div>`;
+      const types = Object.entries(s.byType).sort((a, b) => b[1] - a[1]);
+      const groups = {};
+      for (const t of list) (groups[t.date] ||= []).push(t);
+      body = `${chips}
+      <div class="cols"><div>
+        ${card(`<div class="small">Movimentação da conta corrente</div>
+          <div class="row" style="margin-top:12px"><span class="grow">Entradas</span><b class="pos">${money(s.in)}</b></div>
+          <div class="row" style="margin-top:10px"><span class="grow">Saídas (Pix, débito, boletos…)</span><b>${money(s.out)}</b></div>
+          <div class="row" style="margin-top:10px"><span class="grow">Pagamento de faturas</span><b>${money(s.fatura)}</b></div>
+          <div class="sep"></div>
+          <div class="row"><span class="grow strong">Resultado do mês</span><span class="mid ${s.in - s.out - s.fatura < 0 ? 'neg' : 'pos'}">${money(round2(s.in - s.out - s.fatura))}</span></div>
+          ${s.own ? `<div class="small" style="margin-top:10px">Transferências entre suas contas (fora da soma): ${money(s.own)}</div>` : ''}`)}
+        ${types.length ? card(`<div class="small" style="margin-bottom:4px">Saídas por tipo</div>${types.map(([k, v]) => `<div class="row" style="margin-top:10px"><span style="color:var(--orange)">${ic((TX_TYPES[k] || TX_TYPES.outros).icon)}</span><span class="grow">${(TX_TYPES[k] || TX_TYPES.outros).name}</span><b>${money(v)}</b></div>`).join('')}`) : ''}
+        <div class="btns" style="margin-top:0"><button class="btn outline" data-action="import">${ic('upload')} Importar extrato</button></div>
+      </div><div>
+        <div class="section-title" style="margin-top:14px">Lançamentos</div>
+        ${card(list.length ? Object.entries(groups).map(([d, l]) => dayHeader(d) + l.map(txRow).join('')).join('') : `<div class="empty">Nenhum lançamento na conta neste mês.</div>`)}
+      </div></div>`;
+    }
+  } else {
+    const rows = creditOfMonth(ym), total = round2(rows.reduce((s, r) => s + r.inv.total, 0));
+    body = !state.cards.length ? card(`<div class="empty">Nenhum cartão cadastrado.</div><div class="btns"><button class="btn primary" data-action="new" data-kind="card">Adicionar cartão</button></div>`) : `
+      <div class="cols"><div>
+        ${card(`<div class="small">Faturas que vencem em ${monthLabel(ym)}</div><div class="big">${money(total)}</div>
+          ${rows.map(({ c, inv }) => `<button class="link-row" data-action="open-card-id" data-id="${c.id}" data-ym="${ym}"><span class="mc"><i></i><i></i></span><span style="flex:1">${esc(c.name)} <span class="small">· vence ${shortDate(inv.due)}</span></span><b>${money(inv.total)}</b>${ic('right', 'chev')}</button>`).join('')}`)}
+      </div><div>
+        <div class="section-title" style="margin-top:14px">Compras no crédito</div>
+        ${rows.map(({ c, inv }) => inv.items.length ? card(`<div class="card-head"><span class="mc"><i></i><i></i></span><span class="grow strong">${esc(c.name)}</span><b>${money(inv.total)}</b></div>
+          ${inv.items.map(({ e, p }) => `<button class="item" data-action="edit-entry" data-id="${e.id}"><div class="ic">${ic((CATS[e.category] || CATS.outros).icon)}</div>
+            <div class="grow"><div class="t">${esc(e.name)}</div><div class="s">${shortDate(e.date)} · ${(CATS[e.category] || CATS.outros).name}${p.of > 1 ? ` · parcela ${p.n}/${p.of}` : ''}</div></div><div class="v">${money(p.amount)}</div></button>`).join('')}`) : '').join('') || card(`<div class="empty">Nenhuma compra nas faturas deste mês.</div>`)}
+      </div></div>`;
+  }
+  return `${pageTitle('Extrato')}<div class="wrap">${seg}${months}${body}</div>`;
+}
+
+// ---------- Sheets ----------
+function sheetTx(id) {
+  const t = state.tx.find(x => x.id === id);
+  if (!t) { const m = id.startsWith('m-') && state.entries.find(e => e.id === id.slice(2)); if (m) formEntry(m.kind, m); return; }
+  const inc = t.amount > 0;
+  openSheet(`${sheetHead(esc(t.name))}
+    ${card(`<div class="small">${esc([t.label || (TX_TYPES[t.type] || TX_TYPES.outros).name, accName(t.accountId)].filter(Boolean).join(' · '))}</div>
+      <div class="big ${inc ? 'pos' : ''}">${inc ? '+ ' : '- '}${money(Math.abs(t.amount))}</div>
+      <div class="small" style="margin-top:6px">${dayLabel(t.date)}</div>`)}
+    <form data-form="tx"><input type="hidden" name="id" value="${esc(t.id)}">
+      ${field('Tipo de movimentação', `<select name="type">${Object.entries(TX_TYPES).map(([k, v]) => `<option value="${k}" ${k === t.type ? 'selected' : ''}>${v.name}</option>`).join('')}</select>`)}
+      <div class="small" style="margin:4px 2px 6px">Categoria</div>
+      ${catChips(inc ? ['salario', ...EXP_CATS] : EXP_CATS, t.category || 'outros')}
+      <label class="field" style="display:flex;align-items:center;gap:10px"><input type="checkbox" name="own" ${t.own ? 'checked' : ''} style="width:auto"><span style="margin:0;font-size:14px;color:var(--text)">Transferência entre minhas contas (não conta como gasto nem receita)</span></label>
+      <div class="btns"><button type="button" class="btn danger" data-action="del-tx" data-id="${esc(t.id)}">Excluir</button><button class="btn primary">Salvar</button></div>
+    </form>`);
+}
+function formAccount(a = {}) {
+  const bank = a.bank || 'itau';
+  openSheet(`${sheetHead(a.id ? 'Editar conta' : 'Nova conta bancária')}
+  <form data-form="account"><input type="hidden" name="id" value="${a.id || ''}">
+    ${field('Banco', `<select name="bank">${Object.entries(BANKS).map(([k, v]) => `<option value="${k}" ${k === bank ? 'selected' : ''}>${v.name}</option>`).join('')}</select>`)}
+    ${field('Apelido da conta', `<input name="name" placeholder="Ex.: Itaú, Santander" value="${esc(a.name || '')}">`)}
+    <div class="fields2">
+      ${field('Saldo atual', `<input name="balance" inputmode="decimal" placeholder="0,00" value="${fmtInput(a.balance)}">`)}
+      ${field('Saldo em', `<input name="balanceDate" type="date" value="${a.balanceDate || todayStr()}">`)}
+    </div>
+    <p class="small" style="margin:0 2px 12px">Ao importar um extrato, o saldo é atualizado automaticamente com o saldo final do arquivo.</p>
+    <div class="btns">${a.id ? `<button type="button" class="btn danger" data-action="del-acc" data-id="${a.id}">Excluir</button><button type="button" class="btn outline" data-action="import" data-id="${a.id}">Importar</button>` : ''}<button class="btn primary">Salvar</button></div>
+  </form>`);
+}
+function sheetImport(accId = '') {
+  ui.pendingImport = null;
+  openSheet(`${sheetHead('Importar extrato da conta')}
+    <p class="small" style="line-height:1.5;margin:0 2px 12px">Envie o <b>PDF</b> ou <b>OFX</b> do extrato da conta corrente. Já reconheço <b>Itaú, Santander e Mercado Pago</b>. O arquivo é lido só neste aparelho e não é enviado para lugar nenhum.</p>
+    ${field('Conta', `<select id="imp-acc"><option value="">Detectar pelo arquivo</option>${state.accounts.map(a => `<option value="${a.id}" ${a.id === accId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>`)}
+    <label class="btn primary" style="width:100%;cursor:pointer">${ic('upload')} Escolher arquivo<input id="imp-file" type="file" accept=".pdf,.ofx,.qfx,application/pdf" hidden></label>
+    <div id="imp-status" style="margin-top:12px"></div>`);
+}
+async function handleImportFile(file) {
+  const st = $('#imp-status');
+  st.innerHTML = `<div class="empty">Lendo ${esc(file.name)}…</div>`;
+  try {
+    const res = await readStatement(file);
+    if (res.kind === 'card') { st.innerHTML = card(`<div class="strong">Isto é uma fatura de cartão de crédito.</div><p class="small">A importação de faturas é a próxima etapa. Por enquanto, importe aqui só extratos de conta corrente.</p>`); return; }
+    if (!res.txs.length) throw new Error('Não encontrei lançamentos neste arquivo.');
+    const chosen = $('#imp-acc').value;
+    let acc = state.accounts.find(a => a.id === chosen) || (res.bank && state.accounts.find(a => a.bank === res.bank));
+    const bank = acc ? acc.bank : (res.bank || 'outro');
+    const valid = res.txs.filter(t => t.date <= todayStr());
+    const dates = valid.map(t => t.date).sort();
+    ui.pendingImport = { res, accId: acc ? acc.id : null, bank };
+    const ins = valid.filter(t => t.amount > 0).reduce((s, t) => s + t.amount, 0), outs = valid.filter(t => t.amount < 0).reduce((s, t) => s - t.amount, 0);
+    st.innerHTML = card(`<div class="row">${bankDot(bank, 12)}<span class="grow strong">${esc(acc ? acc.name : BANKS[bank].name)}${acc ? '' : ' <span class="badge soon">nova conta</span>'}</span></div>
+      <div class="small" style="margin-top:8px">${valid.length} lançamentos de ${shortDate(dates[0])} a ${shortDate(dates[dates.length - 1])}</div>
+      <div class="row" style="margin-top:10px"><span class="grow small">Entradas</span><b class="pos">${money(ins)}</b></div>
+      <div class="row" style="margin-top:6px"><span class="grow small">Saídas</span><b>${money(outs)}</b></div>
+      ${res.balance != null ? `<div class="row" style="margin-top:6px"><span class="grow small">Saldo final ${res.balanceDate ? 'em ' + shortDate(res.balanceDate) : ''}</span><b>${money(res.balance)}</b></div>` : ''}
+      <div class="btns"><button class="btn primary" data-action="confirm-import">Importar</button></div>`);
+  } catch (err) {
+    console.error(err);
+    st.innerHTML = card(`<div class="strong neg">Não consegui ler este arquivo.</div><p class="small">${esc(err.message || err)}</p>`);
+  }
+}
+function confirmImport() {
+  const p = ui.pendingImport; if (!p) return;
+  let acc = state.accounts.find(a => a.id === p.accId);
+  if (!acc) { acc = { id: uid(), bank: p.bank, name: BANKS[p.bank].name, balance: 0, balanceDate: null }; state.accounts.push(acc); }
+  if (p.res.holder && !state.profile.fullName) state.profile.fullName = p.res.holder;
+  const r = applyImport(acc, p.res);
+  ui.pendingImport = null; closeSheet();
+  ui.tab = 'ext'; ui.extMode = 'conta'; ui.extAcc = acc.id;
+  const last = p.res.txs.map(t => t.date).filter(d => d <= todayStr()).sort().pop();
+  if (last) ui.extYm = ymOf(last);
+  render();
+  toast(`${r.added} lançamentos importados${r.skipped ? `, ${r.skipped} já existiam` : ''}${r.matched ? `, ${r.matched} contas marcadas como pagas` : ''}`);
+}

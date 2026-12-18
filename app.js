@@ -93,7 +93,7 @@ const CARD_COLORS = ['#EC7000', '#1E1B6E', '#2B2B2E', '#8A05BE', '#0B7A4B', '#B4
 
 // ================= Estado =================
 const blank = () => ({
-  v: 1, profile: { name: '', balance: 0 }, cards: [], recurring: [], entries: [],
+  v: 2, profile: { name: '', fullName: '', balance: 0 }, cards: [], recurring: [], entries: [], accounts: [], tx: [], catMemory: {},
   paid: {}, overrides: {}, hidden: false,
 });
 let state = load();
@@ -103,7 +103,7 @@ function load() {
 }
 function save() { localStorage.setItem(STORE, JSON.stringify(state)); }
 
-const ui = { tab: 'home', calYm: ymOf(todayStr()), calSel: todayStr(), payYm: ymOf(todayStr()), cardIdx: 0, cardYm: null };
+const ui = { tab: 'home', calYm: ymOf(todayStr()), calSel: todayStr(), payYm: ymOf(todayStr()), cardIdx: 0, cardYm: null, extYm: ymOf(todayStr()), extMode: 'conta', extAcc: null };
 
 // ================= Regras de cartão =================
 // Fatura "do mês M" = a que vence no mês M. Fecha no dia de fechamento do mês M
@@ -149,16 +149,16 @@ function eventsOf(ym) {
     if (r.start && ym < r.start) continue;
     if (r.end && ym > r.end) continue;
     const key = `r:${r.id}:${ym}`;
-    ev.push({ key, date: mkDate(ym, r.day), name: r.name, amount: state.overrides[key] ?? r.amount, kind: r.kind, type: 'recurring', category: r.category, ref: r.id, paid: !!state.paid[key] });
+    ev.push({ key, date: mkDate(ym, r.day), name: r.name, amount: state.overrides[key] ?? r.amount, kind: r.kind, type: 'recurring', category: r.category, ref: r.id, accountId: r.accountId, paid: !!state.paid[key] });
   }
   for (const c of state.cards) {
     const inv = invoice(c, ym);
-    if (inv.total > 0) ev.push({ key: inv.key, date: inv.due, name: `Fatura ${c.name}`, amount: inv.total, kind: 'expense', type: 'card', category: 'cartao', ref: c.id, ym, paid: inv.paid });
+    if (inv.total > 0) ev.push({ key: inv.key, date: inv.due, name: `Fatura ${c.name}`, amount: inv.total, kind: 'expense', type: 'card', category: 'cartao', ref: c.id, ym, accountId: c.payAccountId, paid: inv.paid });
   }
   for (const e of state.entries) {
     if (e.cardId || ymOf(e.date) !== ym) continue;
     const key = `e:${e.id}`;
-    ev.push({ key, date: e.date, name: e.name, amount: e.amount, kind: e.kind, type: 'entry', category: e.category, ref: e.id, paid: !!state.paid[key] });
+    ev.push({ key, date: e.date, name: e.name, amount: e.amount, kind: e.kind, type: 'entry', category: e.category, ref: e.id, accountId: e.accountId, paid: !!state.paid[key] });
   }
   return ev.sort((a, b) => a.date.localeCompare(b.date) || (b.kind === 'income') - (a.kind === 'income'));
 }
@@ -170,7 +170,7 @@ function projectionMap(ym) {
   // meses anteriores: só despesas vencidas não pagas (ainda vão sair da conta)
   for (let m = ymAdd(tym, -2); m <= ym; m = ymAdd(m, 1)) evs.push(...eventsOf(m).filter(e => !e.paid && (m >= tym || e.kind === 'expense')));
   evs.sort((a, b) => a.date.localeCompare(b.date));
-  let bal = state.profile.balance, i = 0;
+  let bal = totalBalance(), i = 0;
   const startDay = ym === tym ? dayOf(t) : 1;
   for (let d = startDay; d <= dim(ym); d++) {
     const ds = mkDate(ym, d);
@@ -195,7 +195,7 @@ function evIcon(ev) {
 function setPaid(ev, val) {
   if (!!state.paid[ev.key] === val) return;
   if (val) state.paid[ev.key] = true; else delete state.paid[ev.key];
-  state.profile.balance = Math.round((state.profile.balance + (val ? 1 : -1) * sign(ev) * ev.amount) * 100) / 100;
+  adjustBalance((val ? 1 : -1) * sign(ev) * ev.amount, ev.accountId);
   save();
 }
 
@@ -220,8 +220,8 @@ const findEv = key => {
 
 // ================= Telas =================
 const TABS = [
-  ['home', 'Início', 'home'], ['cal', 'Calendário', 'calendar'], ['pay', 'Pagamentos', 'list'],
-  ['cards', 'Cartões', 'card'], ['menu', 'Menu', 'menu'],
+  ['home', 'Início', 'home'], ['ext', 'Extrato', 'list'], ['cal', 'Calendário', 'calendar'],
+  ['pay', 'Pagamentos', 'barcode'], ['cards', 'Cartões', 'card'],
 ];
 function renderTabs() {
   $('#tabbar').innerHTML = TABS.map(([k, l, i]) => `<button data-tab="${k}" class="${ui.tab === k ? 'on' : ''}"><span class="pill">${ic(i)}</span>${l}</button>`).join('');
@@ -229,17 +229,18 @@ function renderTabs() {
 }
 function render() {
   renderTabs();
-  const v = { home: viewHome, cal: viewCal, pay: viewPay, cards: viewCards, menu: viewMenu }[ui.tab];
+  const v = { home: viewHome, ext: viewExt, cal: viewCal, pay: viewPay, cards: viewCards, menu: viewMenu }[ui.tab];
   $('#view').innerHTML = v();
   if (ui.tab === 'cards') bindCardStrip();
 }
 function pageTitle(t) {
-  return `<div class="wrap page-title"><h1>${t}</h1><button class="icon-btn" data-action="toggle-hide" aria-label="Mostrar/ocultar valores">${ic(state.hidden ? 'eyeoff' : 'eye')}</button></div>`;
+  return `<div class="wrap page-title"><h1>${t}</h1><button class="icon-btn" data-action="toggle-hide" aria-label="Mostrar/ocultar valores">${ic(state.hidden ? 'eyeoff' : 'eye')}</button><button class="icon-btn" data-tab="menu" aria-label="Menu">${ic('menu')}</button></div>`;
 }
 
 function viewHome() {
   const t = todayStr(), ym = ymOf(t), name = state.profile.name || 'você';
-  const proj = projectionMap(ym), endBal = proj[mkDate(ym, dim(ym))] ?? state.profile.balance;
+  const proj = projectionMap(ym), endBal = proj[mkDate(ym, dim(ym))] ?? totalBalance(), bal = totalBalance();
+  const cs = contaSummary(contaTxOfMonth(ym)), credit = round2(creditOfMonth(ym).reduce((s, r) => s + r.inv.total, 0));
   const evs = eventsOf(ym);
   const late = [...eventsOf(ymAdd(ym, -1)), ...evs].filter(e => !e.paid && e.kind === 'expense' && e.date < t);
   const toPay = evs.filter(e => !e.paid && e.kind === 'expense' && e.date >= t);
@@ -248,7 +249,7 @@ function viewHome() {
   const sum = a => a.reduce((s, e) => s + e.amount, 0);
   const upcoming = [...late, ...toPay, ...eventsOf(ymAdd(ym, 1)).filter(e => !e.paid && e.kind === 'expense')].slice(0, 6);
   const initials = (state.profile.name || 'Eu').split(/\s+/).map(s => s[0]).slice(0, 2).join('').toUpperCase();
-  const empty = !state.cards.length && !state.recurring.length && !state.entries.length;
+  const empty = !state.cards.length && !state.recurring.length && !state.entries.length && !state.accounts.length;
 
   const cardsHtml = state.cards.length ? `<div class="cc-strip">${state.cards.map((c, i) => {
     const inv = invoice(c, openInvoiceYm(c)), used = cardUsed(c), pct = c.limit ? Math.min(100, used / c.limit * 100) : 0;
@@ -266,14 +267,16 @@ function viewHome() {
     <div><h1>Olá, ${esc(name)}</h1><div class="sub">${dayLabel(t)}</div></div>
     <div class="spacer"></div>
     <button class="icon-btn" data-action="toggle-hide" aria-label="Mostrar/ocultar valores">${ic(state.hidden ? 'eyeoff' : 'eye')}</button>
+    <button class="icon-btn" data-tab="menu" aria-label="Menu">${ic('menu')}</button>
   </div></header>
   <div class="hero"><div class="wrap">
     <div class="cols">
       <div>
         ${card(`
-          <div class="card-head">${ic('wallet')}<span class="grow">Meu saldo</span><button class="small" data-action="edit-balance" style="color:var(--navy);font-weight:600">Atualizar</button></div>
-          <div class="label">Saldo em conta hoje</div>
-          <div class="big ${state.profile.balance < 0 ? 'neg' : ''}">${money(state.profile.balance)}</div>
+          <div class="card-head">${ic('wallet')}<span class="grow">${hasAccounts() ? 'Saldo nas contas' : 'Meu saldo'}</span><button class="small" data-action="${hasAccounts() ? 'import' : 'edit-balance'}" style="color:var(--navy);font-weight:600">${hasAccounts() ? 'Importar extrato' : 'Atualizar'}</button></div>
+          <div class="label">${hasAccounts() ? 'Total em ' + state.accounts.length + (state.accounts.length > 1 ? ' contas' : ' conta') : 'Saldo em conta hoje'}</div>
+          <div class="big ${bal < 0 ? 'neg' : ''}">${money(bal)}</div>
+          ${hasAccounts() ? state.accounts.map(a => `<button class="row" data-action="edit-acc" data-id="${a.id}" style="width:100%;margin-top:10px">${bankDot(a.bank)}<span class="grow small" style="text-align:left">${esc(a.name)}</span><span class="strong ${a.balance < 0 ? 'neg' : ''}">${money(a.balance)}</span></button>`).join('') : ''}
           <div class="sep"></div>
           <div class="row"><span class="grow small">Previsto para ${shortDate(mkDate(ym, dim(ym)))}</span><span class="mid ${endBal < 0 ? 'neg' : ''}">${money(endBal)}</span></div>
           <div class="row" style="margin-top:8px"><span class="grow small">A receber no mês</span><span class="strong pos">${money(sum(toRecv))}</span></div>
@@ -289,6 +292,15 @@ function viewHome() {
         ${empty ? card(`<div class="card-head">${ic('sparkle')}<span class="grow strong">Comece por aqui</span></div>
           <p class="small" style="line-height:1.5">Cadastre seus cartões (com dia de fechamento e vencimento), suas contas fixas e seu salário. O calendário calcula sozinho quanto sobra em cada dia do mês.</p>
           <div class="btns"><button class="btn primary" data-action="onboard">Configurar agora</button><button class="btn outline" data-action="demo">Ver exemplo</button></div>`) : ''}
+        <div class="section-title">Movimentação de ${monthLabel(ym)}</div>
+        ${card(`
+          <button class="row" data-action="ext-go" data-v="conta" style="width:100%;text-align:left"><span style="color:var(--orange)">${ic('pix')}</span><span class="grow"><span class="strong">Conta corrente</span><br><span class="small">Pix, débito, transferências e boletos</span></span>${ic('right', 'chev')}</button>
+          <div class="row" style="margin-top:10px"><span class="grow small">Entradas</span><b class="pos">${money(cs.in)}</b></div>
+          <div class="row" style="margin-top:6px"><span class="grow small">Saídas</span><b>${money(cs.out)}</b></div>
+          <div class="row" style="margin-top:6px"><span class="grow small">Pagamento de faturas</span><b>${money(cs.fatura)}</b></div>
+          <div class="sep"></div>
+          <button class="row" data-action="ext-go" data-v="credito" style="width:100%;text-align:left"><span style="color:var(--orange)">${ic('card')}</span><span class="grow"><span class="strong">Cartão de crédito</span><br><span class="small">Faturas que vencem em ${monthLabel(ym)}</span></span><b>${money(credit)}</b>${ic('right', 'chev')}</button>
+        `)}
         <div class="section-title">Meus compromissos de ${monthLabel(ym)}</div>
         ${card(`
           ${linkRow('warn', 'Vencidos', `<span class="${late.length ? 'neg' : ''}">${money(sum(late))}</span>`, 'go-pay')}
@@ -455,10 +467,14 @@ function viewMenu() {
   <div class="wrap"><div class="cols"><div>
     ${card(`
       ${linkRow('user', 'Meu nome', esc(state.profile.name || '—'), 'edit-name')}
-      ${linkRow('wallet', 'Saldo em conta', money(state.profile.balance), 'edit-balance')}
+      ${linkRow('user', 'Nome completo', esc(state.profile.fullName || '—'), 'edit-fullname')}
+      ${hasAccounts() ? '' : linkRow('wallet', 'Saldo em conta', money(state.profile.balance), 'edit-balance')}
       ${linkRow('card', 'Meus cartões', state.cards.length, 'go-cards')}
       ${linkRow('repeat', 'Contas e receitas fixas', state.recurring.length, 'go-pay')}
     `)}
+    <div class="section-title">Contas bancárias</div>
+    ${card(`${state.accounts.map(accountTile).join('') || '<div class="empty">Nenhuma conta cadastrada.</div>'}
+      <div class="btns"><button class="btn outline" data-action="new-acc">+ Adicionar conta</button><button class="btn primary" data-action="import">Importar extrato</button></div>`)}
     <div class="section-title">Lembretes</div>
     ${card(`
       ${linkRow('calendar', 'Enviar vencimentos para o Calendário', '', 'ics')}
@@ -491,7 +507,9 @@ const catChips = (cats, sel) => `<div class="chips">${cats.map(k => `<button typ
 function formEntry(kind, e = {}, preset = {}) {
   const inc = kind === 'income';
   const cardSel = e.cardId ?? preset.card ?? '';
-  const opts = `<option value="">${inc ? 'Conta / dinheiro' : 'Débito, Pix ou dinheiro'}</option>` + state.cards.map(c => `<option value="${c.id}" ${c.id === cardSel ? 'selected' : ''}>Cartão ${esc(c.name)}</option>`).join('');
+  const sel = cardSel || (e.accountId ? 'a:' + e.accountId : '');
+  const accOpts = state.accounts.map(a => `<option value="a:${a.id}" ${'a:' + a.id === sel ? 'selected' : ''}>${inc ? 'Conta' : 'Débito/Pix'} ${esc(a.name)}</option>`).join('');
+  const opts = (accOpts || `<option value="">${inc ? 'Conta / dinheiro' : 'Débito, Pix ou dinheiro'}</option>`) + (inc ? '' : state.cards.map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>Crédito ${esc(c.name)}</option>`).join(''));
   openSheet(`${sheetHead(e.id ? 'Editar lançamento' : inc ? 'Nova receita' : 'Nova despesa')}
   <form data-form="entry">
     <input type="hidden" name="id" value="${e.id || ''}"><input type="hidden" name="kind" value="${kind}">
@@ -500,8 +518,8 @@ function formEntry(kind, e = {}, preset = {}) {
       ${field(inc ? 'Valor' : 'Valor total', `<input name="amount" inputmode="decimal" required placeholder="0,00" value="${fmtInput(e.amount)}">`)}
       ${field('Data', `<input name="date" type="date" required value="${e.date || preset.date || todayStr()}">`)}
     </div>
-    ${inc ? '' : `<div class="fields2">
-      ${field('Pagar com', `<select name="cardId" data-toggle-inst>${opts}</select>`)}
+    ${inc ? (accOpts ? field('Recebido em', `<select name="payWith">${opts}</select>`) : '') : `<div class="fields2">
+      ${field('Pagar com', `<select name="payWith" data-toggle-inst>${opts}</select>`)}
       ${field('Parcelas', `<select name="installments" ${cardSel ? '' : 'disabled'}>${Array.from({ length: 24 }, (_, i) => `<option ${(e.installments || 1) === i + 1 ? 'selected' : ''} value="${i + 1}">${i + 1}x</option>`).join('')}</select>`)}
     </div>`}
     <div class="small" style="margin:4px 2px 6px">Categoria</div>
@@ -526,6 +544,7 @@ function formRecurring(r = {}) {
       ${field('Começa em', `<input name="start" type="month" value="${r.start || ymOf(todayStr())}">`)}
       ${field('Termina em (opcional)', `<input name="end" type="month" value="${r.end || ''}">`)}
     </div>
+    ${hasAccounts() ? field(kind === 'income' ? 'Cai em qual conta' : 'Sai de qual conta', `<select name="accountId">${state.accounts.map(a => `<option value="${a.id}" ${a.id === r.accountId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>`) : ''}
     <div class="small" style="margin:4px 2px 6px">Categoria</div>
     ${catChips(kind === 'income' ? INC_CATS : EXP_CATS, r.category || (kind === 'income' ? 'salario' : 'contas'))}
     <div class="btns">${r.id ? `<button type="button" class="btn danger" data-action="del-rec" data-id="${r.id}">Excluir</button>` : ''}<button class="btn primary">Salvar</button></div>
@@ -627,7 +646,7 @@ function importBackup() {
   inp.click();
 }
 function loadDemo() {
-  if ((state.cards.length || state.recurring.length || state.entries.length) && !confirm('Isso substitui seus dados atuais por dados de exemplo. Continuar?')) return;
+  if ((state.cards.length || state.recurring.length || state.entries.length || state.accounts.length) && !confirm('Isso substitui seus dados atuais por dados de exemplo. Continuar?')) return;
   const t = todayStr(), ym = ymOf(t), d = n => mkDate(ym, n);
   const c1 = uid(), c2 = uid();
   state = Object.assign(blank(), {
@@ -673,6 +692,8 @@ document.addEventListener('click', e => {
   if (col) { const f = col.closest('form'); f.querySelectorAll('[data-color]').forEach(b => b.classList.toggle('on', b === col)); f.elements.color.value = col.dataset.color; return; }
   const day = e.target.closest('[data-day]');
   if (day) { ui.calSel = day.dataset.day; render(); return; }
+  const txb = e.target.closest('[data-tx]');
+  if (txb) { sheetTx(txb.dataset.tx); return; }
   const evb = e.target.closest('[data-ev]');
   if (evb) { const ev = findEv(evb.dataset.ev); if (ev) sheetEvent(ev); return; }
   if (e.target.closest('#fab')) { sheetNew(); return; }
@@ -689,7 +710,19 @@ document.addEventListener('click', e => {
       break;
     case 'onboard': sheetName(); ui.onboard = 1; break;
     case 'demo': loadDemo(); break;
-    case 'edit-balance': sheetBalance(); break;
+    case 'edit-balance': hasAccounts() ? (ui.tab = 'menu', render()) : sheetBalance(); break;
+    case 'edit-fullname': openSheet(`${sheetHead('Nome completo')}<form data-form="fullname">${field('Como aparece nos extratos', `<input name="fullName" value="${esc(state.profile.fullName || '')}">`)}<p class="small" style="margin:0 2px 12px">Usado para reconhecer Pix e transferências entre as suas próprias contas.</p><div class="btns"><button class="btn primary">Salvar</button></div></form>`); break;
+    case 'new-acc': formAccount(); break;
+    case 'edit-acc': formAccount(state.accounts.find(a => a.id === ds.id)); break;
+    case 'del-acc': if (confirm('Excluir esta conta e os lançamentos importados dela?')) { state.accounts = state.accounts.filter(a => a.id !== ds.id); state.tx = state.tx.filter(t => t.accountId !== ds.id); if (ui.extAcc === ds.id) ui.extAcc = null; save(); closeSheet(); render(); } break;
+    case 'import': sheetImport(ds.id || ''); break;
+    case 'confirm-import': confirmImport(); break;
+    case 'del-tx': if (confirm('Excluir este lançamento importado?')) { state.tx = state.tx.filter(t => t.id !== ds.id); save(); closeSheet(); render(); } break;
+    case 'ext-go': ui.tab = 'ext'; ui.extMode = ds.v; ui.extYm = ymOf(todayStr()); render(); window.scrollTo(0, 0); break;
+    case 'ext-mode': ui.extMode = ds.v; render(); break;
+    case 'ext-acc': ui.extAcc = ds.id || null; render(); break;
+    case 'ext-prev': ui.extYm = ymAdd(ui.extYm, -1); render(); break;
+    case 'ext-next': ui.extYm = ymAdd(ui.extYm, 1); render(); break;
     case 'edit-name': sheetName(); break;
     case 'go-pay': ui.tab = 'pay'; ui.payYm = ymOf(todayStr()); render(); break;
     case 'go-cards': ui.tab = 'cards'; render(); break;
@@ -720,9 +753,11 @@ document.addEventListener('click', e => {
 });
 
 document.addEventListener('change', e => {
+  if (e.target.id === 'imp-file' && e.target.files[0]) { handleImportFile(e.target.files[0]); return; }
   if (e.target.matches('[data-toggle-inst]')) {
     const inst = e.target.form.elements.installments;
-    inst.disabled = !e.target.value; if (!e.target.value) inst.value = '1';
+    const isCard = e.target.value && !e.target.value.startsWith('a:');
+    inst.disabled = !isCard; if (!isCard) inst.value = '1';
   }
 });
 
@@ -732,19 +767,21 @@ document.addEventListener('submit', e => {
   if (type === 'entry') {
     const amount = parseMoney(d.amount); if (!amount) return alert('Informe um valor.');
     const old = state.entries.find(x => x.id === d.id);
-    const en = { id: d.id || uid(), kind: d.kind, name: d.name.trim(), amount, date: d.date, category: d.category, cardId: d.cardId || null, installments: d.cardId ? +d.installments || 1 : 1 };
+    const en = { id: d.id || uid(), kind: d.kind, name: d.name.trim(), amount, date: d.date, category: d.category, cardId: null, accountId: null, installments: 1 };
+    const pw = d.payWith || '';
+    if (pw.startsWith('a:')) en.accountId = pw.slice(2); else if (pw) { en.cardId = pw; en.installments = +d.installments || 1; }
     if (old) Object.assign(old, en);
     else {
       state.entries.push(en);
       if (!en.cardId && en.date <= todayStr()) { // já aconteceu: entra como pago e ajusta o saldo
-        const ev = { key: 'e:' + en.id, kind: en.kind, amount: en.amount };
+        const ev = { key: 'e:' + en.id, kind: en.kind, amount: en.amount, accountId: en.accountId };
         setPaid(ev, true);
       }
     }
     save(); closeSheet(); render(); toast(en.cardId ? 'Compra adicionada à fatura' : 'Lançamento salvo');
   } else if (type === 'recurring') {
     const amount = parseMoney(d.amount); if (!amount) return alert('Informe um valor.');
-    const r = { id: d.id || uid(), kind: d.kind, name: d.name.trim(), amount, day: Math.min(31, Math.max(1, +d.day || 1)), category: d.category, start: d.start || ymOf(todayStr()), end: d.end || null };
+    const r = { id: d.id || uid(), kind: d.kind, name: d.name.trim(), amount, day: Math.min(31, Math.max(1, +d.day || 1)), category: d.category, start: d.start || ymOf(todayStr()), end: d.end || null, accountId: d.accountId || null };
     const old = state.recurring.find(x => x.id === r.id);
     old ? Object.assign(old, r) : state.recurring.push(r);
     save(); closeSheet(); render(); toast('Conta fixa salva');
@@ -758,6 +795,26 @@ document.addEventListener('submit', e => {
     state.overrides[d.key] = parseMoney(d.amount); save(); closeSheet(); render(); toast('Valor do mês atualizado');
   } else if (type === 'balance') {
     state.profile.balance = parseMoney(d.balance); save(); closeSheet(); render(); toast('Saldo atualizado');
+  } else if (type === 'account') {
+    const a = { id: d.id || uid(), bank: d.bank, name: d.name.trim() || BANKS[d.bank].name, balance: parseMoney(d.balance), balanceDate: d.balanceDate || todayStr() };
+    const old = state.accounts.find(x => x.id === a.id);
+    old ? Object.assign(old, a) : state.accounts.push(a);
+    save(); closeSheet(); render(); toast('Conta salva');
+  } else if (type === 'tx') {
+    const t = state.tx.find(x => x.id === d.id);
+    if (t) {
+      const changed = t.category !== d.category;
+      t.type = d.type; t.category = d.category; t.own = !!d.own;
+      if (changed) { // aprende: mesmo nome → mesma categoria (agora e nas próximas importações)
+        (state.catMemory ||= {})[norm(t.name)] = d.category;
+        for (const o of state.tx) if (norm(o.name) === norm(t.name)) o.category = d.category;
+      }
+    }
+    save(); closeSheet(); render(); toast('Lançamento atualizado');
+  } else if (type === 'fullname') {
+    state.profile.fullName = d.fullName.trim();
+    for (const t of state.tx) if (t.type === 'pix' || t.type === 'transferencia') t.own = isOwnTransfer(t.name);
+    save(); closeSheet(); render(); toast('Nome salvo');
   } else if (type === 'name') {
     state.profile.name = d.name.trim(); save(); closeSheet(); render();
     if (ui.onboard) { ui.onboard = 0; sheetBalance(); }
@@ -765,5 +822,5 @@ document.addEventListener('submit', e => {
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
 
-render();
+document.addEventListener('DOMContentLoaded', render);
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
