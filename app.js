@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '5 · bloqueio com PIN';
+const APP_VERSION = '6 · escolher cartão na fatura';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================

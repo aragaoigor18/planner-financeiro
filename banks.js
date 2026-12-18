@@ -445,13 +445,19 @@ async function handleImportFile(file) {
   try {
     const res = await readStatement(file);
     if (res.kind === 'card') {
-      const c = state.cards.find(x => x.bank === res.bank) || null;
+      const finals = new Set(res.lines.map(l => l.last4).filter(Boolean));
+      const bname = norm(BANKS[res.bank].name).replace(/\s/g, '');
+      const c = state.cards.find(x => x.bank === res.bank)
+        || state.cards.find(x => x.last4 && finals.has(String(x.last4)))
+        || state.cards.find(x => norm(x.name).replace(/\s/g, '').includes(bname) || ({ mercadopago: /\bmp\b|mercado/, itau: /itau/, santander: /santander|\bsant\b/ }[res.bank] || /^$/).test(norm(x.name)))
+        || null;
       const purchases = round2(res.lines.filter(l => l.amount > 0).reduce((s, l) => s + l.amount, 0));
       const ok = res.consumos != null && Math.abs(purchases - res.consumos) < 0.01;
       const parc = res.lines.filter(l => l.of > 1).length;
       ui.pendingImport = { type: 'card', res, cardId: c ? c.id : null };
       const ym = ymOf(res.due), again = c && state.invoices[`${c.id}:${ym}`];
-      st.innerHTML = card(`<div class="row"><span class="mc"><i></i><i></i></span><span class="grow strong">Fatura ${esc(c ? c.name : BANKS[res.bank].name)}${c ? '' : ' <span class="badge soon">novo cartão</span>'}</span></div>
+      st.innerHTML = card(`<div class="row"><span class="mc"><i></i><i></i></span><span class="grow strong">Fatura ${esc(BANKS[res.bank].name)}</span></div>
+        <div style="margin-top:10px">${field('Colocar no cartão', `<select id="imp-card">${state.cards.map(x => `<option value="${x.id}" ${c && x.id === c.id ? 'selected' : ''}>${esc(x.name)}${x.last4 ? ' · final ' + esc(x.last4) : ''}</option>`).join('')}<option value="" ${c ? '' : 'selected'}>+ Criar novo cartão</option></select>`)}</div>
         <div class="small" style="margin-top:8px">${monthYear(ym)} · vence em ${shortDate(res.due)}</div>
         <div class="row" style="margin-top:10px"><span class="grow small">Total da fatura</span><b>${money(res.total)}</b></div>
         <div class="row" style="margin-top:6px"><span class="grow small">${res.lines.length} lançamentos (${parc} parcelados)</span><b>${money(purchases)}</b></div>
@@ -482,7 +488,9 @@ async function handleImportFile(file) {
 function confirmImport() {
   const p = ui.pendingImport; if (!p) return;
   if (p.type === 'card') {
-    let c = state.cards.find(x => x.id === p.cardId);
+    const sel = $('#imp-card');
+    let c = state.cards.find(x => x.id === (sel ? sel.value : p.cardId));
+    if (c && !c.bank) c.bank = p.res.bank; // próximas faturas já caem neste cartão
     if (!c) { const b = BANKS[p.res.bank] || BANKS.outro; c = { id: uid(), name: b.name, bank: p.res.bank, last4: '', color: b.color, closingDay: p.res.closingDay || 1, dueDay: p.res.dueDay, limit: p.res.limit || 0 }; state.cards.push(c); }
     if (!c.last4) c.last4 = p.res.lines.map(l => l.last4).filter(Boolean).pop() || '';
     const r = applyInvoiceImport(c, p.res);
