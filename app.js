@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '4 · faturas de cartão';
+const APP_VERSION = '5 · bloqueio com PIN';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -476,6 +476,8 @@ function viewMenu() {
       ${linkRow('card', 'Meus cartões', state.cards.length, 'go-cards')}
       ${linkRow('repeat', 'Contas e receitas fixas', state.recurring.length, 'go-pay')}
     `)}
+    <div class="section-title">Segurança</div>
+    <div id="sec-slot"></div>
     <div class="section-title">Contas bancárias</div>
     ${card(`${state.accounts.map(accountTile).join('') || '<div class="empty">Nenhuma conta cadastrada.</div>'}
       <div class="btns"><button class="btn outline" data-action="new-acc">+ Adicionar conta</button><button class="btn primary" data-action="import">Importar extrato</button></div>`)}
@@ -836,5 +838,5 @@ document.addEventListener('submit', e => {
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
 
-document.addEventListener('DOMContentLoaded', render);
+document.addEventListener('DOMContentLoaded', () => typeof lockGate === 'function' ? lockGate(() => render()) : render());
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
