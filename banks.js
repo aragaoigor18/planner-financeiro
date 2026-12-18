@@ -431,8 +431,13 @@ function formAccount(a = {}) {
     <div class="btns">${a.id ? `<button type="button" class="btn danger" data-action="del-acc" data-id="${a.id}">Excluir</button><button type="button" class="btn outline" data-action="import" data-id="${a.id}">Importar</button>` : ''}<button class="btn primary">Salvar</button></div>
   </form>`);
 }
-function sheetImport(accId = '') {
-  ui.pendingImport = null;
+function sheetImport(accId = '', cardId = '') {
+  ui.pendingImport = null; ui.importCard = cardId;
+  const ccard = cardId && state.cards.find(x => x.id === cardId);
+  if (ccard) return openSheet(`${sheetHead('Importar fatura')}
+    <p class="small" style="line-height:1.5;margin:0 2px 12px">Envie o <b>PDF da fatura</b> do cartão <b>${esc(ccard.name)}</b>. Por enquanto leio faturas do <b>Mercado Pago</b>. O arquivo é lido só neste aparelho e não é enviado para lugar nenhum.</p>
+    <label class="btn primary" style="width:100%;cursor:pointer">${ic('upload')} Escolher PDF da fatura<input id="imp-file" type="file" accept=".pdf,application/pdf" hidden></label>
+    <div id="imp-status" style="margin-top:12px"></div>`);
   openSheet(`${sheetHead('Importar extrato ou fatura')}
     <p class="small" style="line-height:1.5;margin:0 2px 12px">Envie o <b>PDF</b> (ou OFX) do <b>extrato da conta</b> ou da <b>fatura do cartão</b>. Extratos: Itaú, Santander e Mercado Pago. Faturas: Mercado Pago. O arquivo é lido só neste aparelho e não é enviado para lugar nenhum.</p>
     ${field('Conta', `<select id="imp-acc"><option value="">Detectar pelo arquivo</option>${state.accounts.map(a => `<option value="${a.id}" ${a.id === accId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>`)}
@@ -447,7 +452,7 @@ async function handleImportFile(file) {
     if (res.kind === 'card') {
       const finals = new Set(res.lines.map(l => l.last4).filter(Boolean));
       const bname = norm(BANKS[res.bank].name).replace(/\s/g, '');
-      const c = state.cards.find(x => x.bank === res.bank)
+      const c = state.cards.find(x => x.id === ui.importCard) || state.cards.find(x => x.bank === res.bank)
         || state.cards.find(x => x.last4 && finals.has(String(x.last4)))
         || state.cards.find(x => norm(x.name).replace(/\s/g, '').includes(bname) || ({ mercadopago: /\bmp\b|mercado/, itau: /itau/, santander: /santander|\bsant\b/ }[res.bank] || /^$/).test(norm(x.name)))
         || null;
@@ -466,6 +471,7 @@ async function handleImportFile(file) {
         <div class="btns"><button class="btn primary" data-action="confirm-import">Importar fatura</button></div>`);
       return;
     }
+    if (ui.importCard) throw new Error('Este arquivo parece ser um extrato de conta, não uma fatura de cartão. Para extratos, use Menu → Importar extrato.');
     if (!res.txs.length) throw new Error('Não encontrei lançamentos neste arquivo.');
     const chosen = $('#imp-acc').value;
     let acc = state.accounts.find(a => a.id === chosen) || (res.bank && state.accounts.find(a => a.bank === res.bank));

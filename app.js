@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '6 · escolher cartão na fatura';
+const APP_VERSION = '7 · importar fatura pelo cartão';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -133,7 +133,7 @@ function invoice(c, ym) {
   const total = imp ? imp.total : Math.round(items.reduce((s, x) => s + x.p.amount, 0) * 100) / 100;
   const key = `c:${c.id}:${ym}`;
   const t = todayStr(), closing = cardClosing(c, ym), due = cardDue(c, ym);
-  const status = state.paid[key] ? 'paga' : t >= closing ? (t > due ? 'vencida' : 'fechada') : 'aberta';
+  const status = state.paid[key] ? 'paga' : total <= 0 && t >= closing ? 'sem compras' : t >= closing ? (t > due ? 'vencida' : 'fechada') : 'aberta';
   return { ym, items, total, key, due, closing, paid: !!state.paid[key], status };
 }
 const openInvoiceYm = c => invoiceYmFor(c, todayStr());
@@ -415,7 +415,7 @@ function viewCards() {
   const c = state.cards[ui.cardIdx];
   const ym = ui.cardYm || openInvoiceYm(c);
   const inv = invoice(c, ym), used = cardUsed(c);
-  const statusLbl = { aberta: 'Fatura aberta', fechada: 'Fatura fechada', vencida: 'Fatura vencida', paga: 'Fatura paga' }[inv.status];
+  const statusLbl = { aberta: 'Fatura aberta', fechada: 'Fatura fechada', vencida: 'Fatura vencida', paga: 'Fatura paga', 'sem compras': 'Fatura sem compras' }[inv.status];
   const groups = {};
   for (const x of inv.items) (groups[x.e.date] ||= []).push(x);
   const strip = state.cards.map((k, i) => {
@@ -449,6 +449,7 @@ function viewCards() {
       `)}
       <div class="quick">
         <button data-action="new" data-kind="expense" data-card="${c.id}"><span class="sq">${ic('cart')}</span>Nova compra</button>
+        <button data-action="import-card" data-id="${c.id}"><span class="sq">${ic('upload')}</span>Importar fatura</button>
         <button data-action="new" data-kind="card"><span class="sq">${ic('plus')}</span>Novo cartão</button>
       </div>
     </div><div>
@@ -725,6 +726,7 @@ document.addEventListener('click', e => {
     case 'edit-acc': formAccount(state.accounts.find(a => a.id === ds.id)); break;
     case 'del-acc': if (confirm('Excluir esta conta e os lançamentos importados dela?')) { state.accounts = state.accounts.filter(a => a.id !== ds.id); state.tx = state.tx.filter(t => t.accountId !== ds.id); if (ui.extAcc === ds.id) ui.extAcc = null; save(); closeSheet(); render(); } break;
     case 'import': sheetImport(ds.id || ''); break;
+    case 'import-card': sheetImport('', ds.id); break;
     case 'confirm-import': confirmImport(); break;
     case 'del-tx': if (confirm('Excluir este lançamento importado?')) { state.tx = state.tx.filter(t => t.id !== ds.id); save(); closeSheet(); render(); } break;
     case 'ext-go': ui.tab = 'ext'; ui.extMode = ds.v; ui.extYm = ymOf(todayStr()); render(); window.scrollTo(0, 0); break;
