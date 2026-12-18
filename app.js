@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '18 · faturas somam no total de Contas mensais';
+const APP_VERSION = '19 · Contas mensais no Início';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -323,6 +323,7 @@ function viewHome() {
           <div class="sep"></div>
           <button class="row" data-action="ext-go" data-v="credito" style="width:100%;text-align:left"><span style="color:var(--orange)">${ic('card')}</span><span class="grow"><span class="strong">Cartão de crédito</span><br><span class="small">Faturas que vencem em ${monthLabel(ym)}</span></span><b>${money(credit)}</b>${ic('right', 'chev')}</button>
         `)}
+        ${typeof homeBillsHtml === 'function' ? homeBillsHtml() : ''}
         <div class="section-title">Meus compromissos de ${monthLabel(ym)}</div>
         ${card(`
           ${linkRow('warn', 'Vencidos', `<span class="${late.length ? 'neg' : ''}">${money(sum(late))}</span>`, 'go-pay')}

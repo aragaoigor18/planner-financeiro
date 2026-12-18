@@ -63,8 +63,8 @@ const BILL_PRESETS = [
   ['Luz', 'contas'], ['Água', 'contas'], ['Gás', 'contas'], ['Internet', 'telefone'], ['Celular', 'telefone'],
   ['Aluguel', 'moradia'], ['Condomínio', 'moradia'], ['Streaming', 'assinaturas'],
 ];
-function viewBills() {
-  const ym = ui.billYm || (ui.billYm = ymOf(todayStr()));
+// Contas do mês: contas da casa + faturas que vencem no mês + próxima fatura dos cartões sem fatura no mês
+function billsOf(ym) {
   const evs = eventsOf(ym).filter(e => e.kind === 'expense');
   const bills = evs.filter(e => e.type === 'recurring'), cards = evs.filter(e => e.type === 'card');
   // cartão sem fatura neste mês: mostra a próxima fatura em aberto (entra no total do mês)
@@ -78,6 +78,28 @@ function viewBills() {
   }
   const all = [...bills, ...cards, ...next], tot = round2(all.reduce((s, e) => s + e.amount, 0));
   const done = round2(all.filter(e => e.paid).reduce((s, e) => s + e.amount, 0));
+  return { bills, cards, next, all, tot, done };
+}
+// Mês que o Início mostra: o atual; se não houver conta da casa ou se já estiver tudo pago, o próximo
+function homeBillsYm() {
+  const ym = ymOf(todayStr()), b = billsOf(ym);
+  return b.bills.length && b.tot > b.done ? ym : ymAdd(ym, 1);
+}
+function homeBillsHtml() {
+  if (!state.recurring.some(r => r.kind === 'expense') && !state.cards.length) return '';
+  const ym = homeBillsYm(), { bills, cards, next, tot, done } = billsOf(ym);
+  const items = [...bills, ...cards, ...next].sort((a, b) => (a.paid - b.paid) || a.date.localeCompare(b.date));
+  return `<div class="section-title">Contas mensais de ${monthLabel(ym)}</div>
+  ${card(`<button class="row" data-action="bills-go" data-ym="${ym}" style="width:100%;text-align:left"><span class="grow"><span class="label">Total do mês</span><br><span class="big" style="font-size:24px">${money(tot)}</span></span>${ic('right', 'chev')}</button>
+    <div class="bar"><i style="width:${tot ? Math.min(100, done / tot * 100) : 0}%;background:var(--green)"></i></div>
+    <div class="row" style="margin-top:10px"><span class="grow small">Pago</span><b class="pos">${money(done)}</b></div>
+    <div class="row" style="margin-top:6px"><span class="grow small">Falta pagar</span><b>${money(round2(tot - done))}</b></div>
+    ${items.length ? '<div class="sep"></div>' + items.map(e => itemRow(e, { sub: e.type === 'card' ? 'Fatura do cartão' : 'Conta da casa' })).join('') : ''}
+    <div class="btns"><button class="btn outline" data-action="bills-go" data-ym="${ym}">Ver contas mensais</button></div>`)}`;
+}
+function viewBills() {
+  const ym = ui.billYm || (ui.billYm = ymOf(todayStr()));
+  const { bills, cards, next, tot, done } = billsOf(ym);
   const have = new Set(state.recurring.map(r => norm(r.name)));
   const presets = BILL_PRESETS.filter(([n]) => !have.has(norm(n)));
   return `${pageTitle('Contas mensais', 'menu')}
@@ -243,6 +265,7 @@ document.addEventListener('click', e => {
     'photo-del': () => { if (confirm('Remover a foto do perfil?')) { delete state.profile.photo; save(); render(); } },
     'bill-prev': () => { ui.billYm = ymAdd(ui.billYm, -1); render(); },
     'bill-next': () => { ui.billYm = ymAdd(ui.billYm, 1); render(); },
+    'bills-go': () => { ui.billYm = ds.ym; ui.tab = 'bills'; render(); window.scrollTo(0, 0); },
     'bill-new': () => formRecurring({ kind: 'expense', category: 'contas' }),
     'bill-preset': () => formRecurring({ kind: 'expense', name: ds.name, category: ds.cat }),
     'ride-prev': () => { ui.rideYm = ymAdd(ui.rideYm, -1); render(); },
