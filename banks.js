@@ -391,7 +391,8 @@ function viewExt() {
     body = !state.cards.length ? card(`<div class="empty">Nenhum cartão cadastrado.</div><div class="btns"><button class="btn primary" data-action="new" data-kind="card">Adicionar cartão</button></div>`) : `
       <div class="cols"><div>
         ${card(`<div class="small">Faturas que vencem em ${monthLabel(ym)}</div><div class="big">${money(total)}</div>
-          ${rows.map(({ c, inv }) => `<button class="link-row" data-action="open-card-id" data-id="${c.id}" data-ym="${ym}"><span class="mc"><i></i><i></i></span><span style="flex:1">${esc(c.name)} <span class="small">· vence ${shortDate(inv.due)}</span></span><b>${money(inv.total)}</b>${ic('right', 'chev')}</button>`).join('')}`)}
+          ${rows.map(({ c, inv }) => `<button class="link-row" data-action="open-card-id" data-id="${c.id}" data-ym="${ym}"><span class="mc"><i></i><i></i></span><span style="flex:1">${esc(c.name)} <span class="small">· vence ${shortDate(inv.due)}</span>${inv.total > 0 ? ` <span class="badge ${inv.status === 'paga' ? 'ok' : inv.status === 'vencida' ? 'late' : ''}">${inv.status}</span>` : ''}</span><b>${money(inv.total)}</b>${ic('right', 'chev')}</button>`).join('')}
+          <p class="small" style="line-height:1.5;margin:10px 0 0">Fatura no mês errado? Toque nela e use <b>Mudar mês desta fatura</b>.</p>`)}
       </div><div>
         <div class="section-title" style="margin-top:14px">Compras no crédito</div>
         ${rows.map(({ c, inv }) => inv.items.length ? card(`<div class="card-head"><span class="mc"><i></i><i></i></span><span class="grow strong">${esc(c.name)}</span><b>${money(inv.total)}</b></div>
@@ -658,6 +659,20 @@ function applyInvoiceImport(card, res) {
   if (next && next.paidPrev != null && next.paidPrev >= tot - 0.01 && !state.paid[key]) { state.paid[key] = true; paid = true; }
   save();
   return { n: res.lines.length, paid, moved };
+}
+// Fatura importada no mês errado: muda o mês de vencimento (compras, pagamento e valor vão junto)
+function moveImportedInvoice(cardId, from, to) {
+  const c = state.cards.find(x => x.id === cardId), inv = state.invoices[`${cardId}:${from}`];
+  if (!c || !inv || from === to) return false;
+  if (state.invoices[`${cardId}:${to}`]) throw new Error(`Já existe uma fatura importada em ${monthYear(to)}. Exclua aquela antes.`);
+  for (const t of state.cardTx) if (t.cardId === cardId && t.ym === from) t.ym = to;
+  state.invoices[`${cardId}:${to}`] = { ...inv, due: mkDate(to, c.dueDay), movedFrom: from };
+  delete state.invoices[`${cardId}:${from}`];
+  const kf = `c:${cardId}:${from}`, kt = `c:${cardId}:${to}`;
+  if (state.paid[kf]) { state.paid[kt] = state.paid[kf]; delete state.paid[kf]; }
+  if ((state.paidAdj || {})[kf]) { state.paidAdj[kt] = state.paidAdj[kf]; delete state.paidAdj[kf]; }
+  if (state.skipInv) delete state.skipInv[kt];
+  return true;
 }
 function cleanupState() { try { if (dedupeImportedInvoices()) save(); } catch (e) { console.warn(e); } }
 function sheetCardTx(id) {
