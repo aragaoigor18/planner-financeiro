@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '33 · design: diagnóstico';
+const APP_VERSION = '34 · design: folhas e campos';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -669,8 +669,8 @@ function openSheet(html) {
 }
 // Fechar a folha redesenha a tela se chegaram dados da nuvem enquanto ela estava aberta
 const closeSheet = () => { $('#sheet-root').innerHTML = ''; if (ui.renderPending && !ui.gate && !(typeof lk !== 'undefined' && lk.locked)) render(); };
-const sheetHead = t => `<h3><span>${t}</span><button class="icon-btn" data-action="close-sheet">${ic('close')}</button></h3>`;
-const field = (label, input) => `<label class="field"><span>${label}</span>${input}</label>`;
+const sheetHead = t => `<h3 class="sheet-head"><span>${t}</span><button class="icon-btn" data-action="close-sheet" aria-label="Fechar">${ic('close')}</button></h3>`;
+const field = (label, input, cls = '') => `<label class="field${cls ? ' ' + cls : ''}"><span>${label}</span>${input}</label>`;
 const catChips = (cats, sel) => `<div class="chips">${cats.map(k => `<button type="button" class="chip ${k === sel ? 'on' : ''}" data-chip="category" data-v="${k}">${ic(CATS[k].icon)}${CATS[k].name}</button>`).join('')}</div><input type="hidden" name="category" value="${sel}">`;
 
 function formEntry(kind, e = {}, preset = {}) {
@@ -684,16 +684,16 @@ function formEntry(kind, e = {}, preset = {}) {
     <input type="hidden" name="id" value="${e.id || ''}"><input type="hidden" name="kind" value="${kind}">
     ${field('Descrição', `<input name="name" required placeholder="${inc ? 'Ex.: Freela, reembolso' : 'Ex.: Mercado, farmácia'}" value="${esc(e.name || '')}">`)}
     <div class="fields2">
-      ${field(inc ? 'Valor' : 'Valor total', `<input name="amount" inputmode="decimal" required placeholder="0,00" pattern="[0-9.,]*[1-9][0-9.,]*" title="Valor maior que zero" value="${fmtInput(e.amount)}">`)}
+      ${field(inc ? 'Valor' : 'Valor total', `<input name="amount" inputmode="decimal" required placeholder="0,00" pattern="[0-9.,]*[1-9][0-9.,]*" title="Valor maior que zero" value="${fmtInput(e.amount)}">`, 'money')}
       ${field('Data', `<input name="date" type="date" required value="${e.date || preset.date || todayStr()}">`)}
     </div>
     ${inc ? (accOpts ? field('Recebido em', `<select name="payWith">${opts}</select>`) : '') : `<div class="fields2">
       ${field('Pagar com', `<select name="payWith" data-toggle-inst>${opts}</select>`)}
       ${field('Parcelas', `<select name="installments" ${cardSel ? '' : 'disabled'}>${Array.from({ length: 24 }, (_, i) => `<option ${(e.installments || 1) === i + 1 ? 'selected' : ''} value="${i + 1}">${i + 1}x</option>`).join('')}</select>`)}
     </div>`}
-    <div class="small" style="margin:4px 2px 6px">Categoria</div>
+    <div class="field-lbl">Categoria</div>
     ${catChips(inc ? INC_CATS : EXP_CATS, e.category || (inc ? 'outros' : 'mercado'))}
-    ${inc ? '' : `<p class="small" style="margin:0 2px 10px">No cartão, a compra entra na fatura certa conforme o dia de fechamento. Fora do cartão, desconta do saldo se a data já passou.</p>`}
+    ${inc ? '' : `<p class="sheet-hint">No cartão, a compra entra na fatura certa conforme o dia de fechamento. Fora do cartão, desconta do saldo se a data já passou.</p>`}
     <div class="btns">${e.id ? `<button type="button" class="btn danger" data-action="del-entry" data-id="${e.id}">Excluir</button>` : ''}<button class="btn primary">Salvar</button></div>
   </form>`);
 }
@@ -702,11 +702,11 @@ function formRecurring(r = {}) {
   openSheet(`${sheetHead(r.id ? 'Editar conta fixa' : 'Nova conta ou receita fixa')}
   <form data-form="recurring">
     <input type="hidden" name="id" value="${r.id || ''}">
-    <div class="seg" style="margin-bottom:12px"><button type="button" class="${kind === 'expense' ? 'on' : ''}" data-seg="kind" data-v="expense">Conta a pagar</button><button type="button" class="${kind === 'income' ? 'on' : ''}" data-seg="kind" data-v="income">Receita (salário)</button></div>
+    <div class="seg seg-gap"><button type="button" class="${kind === 'expense' ? 'on' : ''}" data-seg="kind" data-v="expense">Conta a pagar</button><button type="button" class="${kind === 'income' ? 'on' : ''}" data-seg="kind" data-v="income">Receita (salário)</button></div>
     <input type="hidden" name="kind" value="${kind}">
     ${field('Nome', `<input name="name" required placeholder="Ex.: Luz, Internet, Aluguel, Salário" value="${esc(r.name || '')}">`)}
     <div class="fields2">
-      ${field('Valor mensal', `<input name="amount" inputmode="decimal" required placeholder="0,00" value="${fmtInput(r.amount)}">`)}
+      ${field('Valor mensal', `<input name="amount" inputmode="decimal" required placeholder="0,00" value="${fmtInput(r.amount)}">`, 'money')}
       ${field('Dia do mês', `<input name="day" type="number" min="1" max="31" required value="${r.day || ''}" placeholder="10">`)}
     </div>
     <div class="fields2">
@@ -714,7 +714,7 @@ function formRecurring(r = {}) {
       ${field('Termina em (opcional)', `<input name="end" type="month" value="${r.end || ''}">`)}
     </div>
     ${hasAccounts() ? field(kind === 'income' ? 'Cai em qual conta' : 'Sai de qual conta', `<select name="accountId">${state.accounts.map(a => `<option value="${a.id}" ${a.id === r.accountId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>`) : ''}
-    <div class="small" style="margin:4px 2px 6px">Categoria</div>
+    <div class="field-lbl">Categoria</div>
     ${catChips(kind === 'income' ? INC_CATS : EXP_CATS, r.category || (kind === 'income' ? 'salario' : 'contas'))}
     <div class="btns">${r.id ? `<button type="button" class="btn danger" data-action="del-rec" data-id="${r.id}">Excluir</button>` : ''}<button class="btn primary">Salvar</button></div>
   </form>`);
@@ -733,7 +733,7 @@ function formCard(c = {}) {
       ${field('Dia de fechamento', `<input name="closingDay" type="number" min="1" max="31" required value="${c.closingDay || ''}" placeholder="30">`)}
       ${field('Dia de vencimento', `<input name="dueDay" type="number" min="1" max="31" required value="${c.dueDay || ''}" placeholder="7">`)}
     </div>
-    <div class="small" style="margin:4px 2px 6px">Cor</div>
+    <div class="field-lbl">Cor</div>
     <div class="colors">${CARD_COLORS.map(k => `<button type="button" data-color="${k}" class="${k === color ? 'on' : ''}" style="background:${k}"></button>`).join('')}</div>
     <div class="btns">${c.id ? `<button type="button" class="btn danger" data-action="del-card" data-id="${c.id}">Excluir</button>` : ''}<button class="btn primary">Salvar</button></div>
   </form>`);
@@ -743,26 +743,26 @@ function sheetEvent(ev) {
   const inc = ev.kind === 'income';
   const r = ev.type === 'recurring' && state.recurring.find(x => x.id === ev.ref);
   openSheet(`${sheetHead(esc(ev.name))}
-    ${card(`<div class="small">${ev.type === 'card' ? 'Fatura do cartão' : ev.type === 'recurring' ? (inc ? 'Receita fixa' : 'Conta fixa') : (CATS[ev.category] || CATS.outros).name}</div>
-      <div class="big ${inc ? 'pos' : ''}">${money(ev.amount)}</div>
-      <div class="row" style="margin-top:8px"><span class="grow small">${dayLabel(ev.date)}</span><span class="badge ${cls}">${st}</span></div>`)}
+    ${card(`<div class="sum-lbl">${ev.type === 'card' ? 'Fatura do cartão' : ev.type === 'recurring' ? (inc ? 'Receita fixa' : 'Conta fixa') : (CATS[ev.category] || CATS.outros).name}</div>
+      <div class="sum-value ${inc ? 'pos' : ''}">${money(ev.amount)}</div>
+      <div class="row mt-2"><span class="grow small">${dayLabel(ev.date)}</span><span class="badge ${cls}">${st}</span></div>`)}
     ${r ? `<form data-form="override"><input type="hidden" name="key" value="${ev.key}">
       ${field(`Valor só em ${monthLabel(ymOf(ev.date))} (ex.: conta de luz variou)`, `<input name="amount" inputmode="decimal" value="${fmtInput(ev.amount)}">`)}
-      <button class="btn outline" style="width:100%;margin-bottom:6px">Atualizar valor deste mês</button></form>` : ''}
+      <button class="btn outline block">Atualizar valor deste mês</button></form>` : ''}
     <div class="btns">
       ${ev.type === 'card' ? `<button class="btn outline" data-action="open-card-id" data-id="${ev.ref}" data-ym="${ev.ym}">Ver fatura / mudar mês</button>` : ''}
       ${r ? `<button class="btn outline" data-action="edit-rec" data-id="${r.id}">Editar conta fixa</button>` : ''}
       ${ev.type === 'entry' ? `<button class="btn outline" data-action="edit-entry" data-id="${ev.ref}">Editar</button>` : ''}
     </div>
     <div class="btns"><button class="btn primary" data-action="toggle-paid" data-key="${ev.key}">${ev.paid ? 'Desmarcar' : inc ? 'Marcar como recebido' : 'Marcar como pago'}</button></div>
-    ${ev.type === 'card' ? `<button class="btn ghost" style="width:100%;margin-top:6px;color:var(--red)" data-action="skip-inv" data-key="${ev.key}" data-id="${ev.ref}" data-ym="${ev.ym}">Esta fatura não existe: excluir</button>` : ''}
-    <p class="small" style="text-align:center;margin-top:10px">${ev.paid ? 'Desmarcar devolve o valor ao saldo.' : ev.date > todayStr() ? `Ao marcar, o valor sai do saldo em ${shortDate(ev.date)}, no dia do vencimento.` : `Ao marcar, o saldo em conta é ${inc ? 'somado' : 'descontado'} automaticamente.`}</p>`);
+    ${ev.type === 'card' ? `<button class="btn ghost danger-text" data-action="skip-inv" data-key="${ev.key}" data-id="${ev.ref}" data-ym="${ev.ym}">Esta fatura não existe: excluir</button>` : ''}
+    <p class="note text-center">${ev.paid ? 'Desmarcar devolve o valor ao saldo.' : ev.date > todayStr() ? `Ao marcar, o valor sai do saldo em ${shortDate(ev.date)}, no dia do vencimento.` : `Ao marcar, o saldo em conta é ${inc ? 'somado' : 'descontado'} automaticamente.`}</p>`);
 }
 function sheetBalance() {
   openSheet(`${sheetHead('Saldo em conta hoje')}
   <form data-form="balance">
-    ${field('Quanto você tem na conta agora?', `<input name="balance" inputmode="decimal" value="${fmtInput(profBal())}">`)}
-    <p class="small" style="margin:0 2px 12px">Use o valor do app do seu banco. A previsão do calendário parte daqui.</p>
+    ${field('Quanto você tem na conta agora?', `<input name="balance" inputmode="decimal" value="${fmtInput(profBal())}">`, 'money')}
+    <p class="sheet-hint">Use o valor do app do seu banco. A previsão do calendário parte daqui.</p>
     <div class="btns"><button class="btn primary">Salvar</button></div>
   </form>`);
 }
@@ -874,7 +874,7 @@ document.addEventListener('click', e => {
     case 'onboard': sheetName(); ui.onboard = 1; break;
     case 'demo': loadDemo(); break;
     case 'edit-balance': hasAccounts() ? (ui.tab = 'profile', render()) : sheetBalance(); break;
-    case 'edit-fullname': openSheet(`${sheetHead('Nome completo')}<form data-form="fullname">${field('Como aparece nos extratos', `<input name="fullName" value="${esc(state.profile.fullName || '')}">`)}<p class="small" style="margin:0 2px 12px">Usado para reconhecer Pix e transferências entre as suas próprias contas.</p><div class="btns"><button class="btn primary">Salvar</button></div></form>`); break;
+    case 'edit-fullname': openSheet(`${sheetHead('Nome completo')}<form data-form="fullname">${field('Como aparece nos extratos', `<input name="fullName" value="${esc(state.profile.fullName || '')}">`)}<p class="sheet-hint">Usado para reconhecer Pix e transferências entre as suas próprias contas.</p><div class="btns"><button class="btn primary">Salvar</button></div></form>`); break;
     case 'new-acc': formAccount(); break;
     case 'edit-acc': formAccount(state.accounts.find(a => a.id === ds.id)); break;
     case 'del-acc': if (confirm('Excluir esta conta e os lançamentos importados dela?')) { state.accounts = state.accounts.filter(a => a.id !== ds.id); state.tx = state.tx.filter(t => t.accountId !== ds.id); for (const a of Object.values(state.paidAdj || {})) if (a && a.acc === ds.id) a.acc = 'gone:' + ds.id; /* saiu junto com a conta */ if (ui.extAcc === ds.id) ui.extAcc = null; save(); closeSheet(); render(); } break;

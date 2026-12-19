@@ -140,7 +140,7 @@ async function securitySection() {
   const c = lockCfg(), bio = await bioAvailable();
   return card(!c ? `
       ${linkRow('lock', 'Bloquear o app com PIN', '', 'lock-setup')}
-      <p class="small" style="line-height:1.5;margin:8px 0 0">Pede um PIN${bio ? ' ou Face ID/Touch ID' : ''} ao abrir o app e depois de 1 minuto fora dele.</p>`
+      <p class="note">Pede um PIN${bio ? ' ou Face ID/Touch ID' : ''} ao abrir o app e depois de 1 minuto fora dele.</p>`
     : `${linkRow('lock', 'Bloqueio com PIN', '<span class="pos">Ativado</span>', 'lock-change')}
       ${bio ? linkRow('faceid', 'Face ID / Touch ID', c.cred ? '<span class="pos">Ativado</span>' : 'Desativado', 'lock-bio') : ''}
       ${linkRow('lock', 'Bloquear agora', '', 'lock-now')}
@@ -153,7 +153,7 @@ function pinForm(kind) {
       ${kind !== 'setup' ? field('PIN atual', `<input name="cur" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" required>`) : ''}
       ${kind !== 'off' ? `${field('Novo PIN (4 a 6 números)', `<input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4,6}" minlength="4" maxlength="6" autocomplete="off" required>`)}
         ${field('Repita o novo PIN', `<input name="pin2" type="password" inputmode="numeric" pattern="[0-9]{4,6}" minlength="4" maxlength="6" autocomplete="off" required>`)}` : ''}
-      <p class="small" style="margin:0 2px 12px;line-height:1.5">${kind === 'off' ? 'O app vai abrir sem pedir PIN.' : 'Não existe recuperação de PIN: se esquecer, só apagando os dados do aparelho. Mantenha um backup em dia.'}</p>
+      <p class="sheet-hint">${kind === 'off' ? 'O app vai abrir sem pedir PIN.' : 'Não existe recuperação de PIN: se esquecer, só apagando os dados do aparelho. Mantenha um backup em dia.'}</p>
       <div class="btns"><button class="btn primary">${kind === 'off' ? 'Desativar' : 'Salvar'}</button></div>
     </form>`);
 }

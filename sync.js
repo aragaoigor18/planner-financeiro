@@ -659,7 +659,7 @@ async function exportBackup() {
 function askNewBackupPass() {
   return new Promise(ok => {
     openSheet(`${sheetHead('Senha do backup')}<form data-backuppass="1">
-      <p class="small" style="line-height:1.5;margin:0 2px 12px">Você não está conectado a uma conta, então o backup vai protegido por uma senha <b>só deste arquivo</b>. Anote: sem ela o backup não abre.</p>
+      <p class="sheet-hint">Você não está conectado a uma conta, então o backup vai protegido por uma senha <b>só deste arquivo</b>. Anote: sem ela o backup não abre.</p>
       ${field('Senha (mínimo 8 caracteres)', '<input name="pass" type="password" minlength="8" autocomplete="new-password" required>')}
       ${field('Repita a senha', '<input name="pass2" type="password" minlength="8" autocomplete="new-password" required>')}
       <div class="btns"><button class="btn primary">Gerar backup</button></div></form>`);
@@ -699,7 +699,7 @@ function validateBackup(d) {
 function askBackupPass(email) {
   return new Promise(ok => {
     openSheet(`${sheetHead('Senha do planner')}<form data-backuppass="1">
-      <p class="small" style="line-height:1.5;margin:0 2px 12px">${email === LOCAL_BACKUP ? 'Este backup foi gerado sem conta conectada. Digite a senha que você criou ao gerá-lo.' : `Este backup foi criptografado pela conta <b>${esc(email)}</b>. Digite a senha do planner dessa conta.`}</p>
+      <p class="sheet-hint">${email === LOCAL_BACKUP ? 'Este backup foi gerado sem conta conectada. Digite a senha que você criou ao gerá-lo.' : `Este backup foi criptografado pela conta <b>${esc(email)}</b>. Digite a senha do planner dessa conta.`}</p>
       ${field(email === LOCAL_BACKUP ? 'Senha do backup' : 'Senha do planner', '<input name="pass" type="password" minlength="8" autocomplete="current-password" required>')}
       <div class="btns"><button class="btn primary">Abrir backup</button></div></form>`);
     const f = $('#sheet-root form');

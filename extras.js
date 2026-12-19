@@ -36,7 +36,7 @@ document.addEventListener('input', e => {
 });
 function sheetAccounts() {
   openSheet(`${sheetHead('Contas bancárias')}
-    ${card(`${state.accounts.map(accountTile).join('') || '<div class="empty">Nenhuma conta cadastrada.</div>'}`)}
+    ${card(`${state.accounts.map(accountTile).join('') || emptyState('bank', 'Nenhuma conta cadastrada', 'Cadastre suas contas para ver o saldo de cada banco e importar o extrato.')}`)}
     <div class="btns"><button class="btn outline" data-action="new-acc">+ Adicionar conta</button><button class="btn primary" data-action="import">Importar extrato</button></div>`);
 }
 
@@ -187,12 +187,12 @@ function formRide(r = {}) {
   const sel = r.id ? (r.cardId || '') : (rc ? rc.id : '');
   openSheet(`${sheetHead(r.id ? 'Editar corrida' : 'Registrar corrida')}
   <form data-form="ride"><input type="hidden" name="id" value="${r.id || ''}">
-    <div class="seg" style="margin-bottom:10px"><button type="button" class="${app === 'uber' ? 'on' : ''}" data-rseg="app" data-v="uber">Uber</button><button type="button" class="${app === '99' ? 'on' : ''}" data-rseg="app" data-v="99">99</button></div>
+    <div class="seg seg-gap"><button type="button" class="${app === 'uber' ? 'on' : ''}" data-rseg="app" data-v="uber">Uber</button><button type="button" class="${app === '99' ? 'on' : ''}" data-rseg="app" data-v="99">99</button></div>
     <input type="hidden" name="app" value="${app}">
-    <div class="seg" style="margin-bottom:12px"><button type="button" class="${who === 'eu' ? 'on' : ''}" data-rseg="who" data-v="eu">${esc(whoLabel('eu'))}</button><button type="button" class="${who === 'esposa' ? 'on' : ''}" data-rseg="who" data-v="esposa">${esc(ridePartner())}</button></div>
+    <div class="seg seg-gap"><button type="button" class="${who === 'eu' ? 'on' : ''}" data-rseg="who" data-v="eu">${esc(whoLabel('eu'))}</button><button type="button" class="${who === 'esposa' ? 'on' : ''}" data-rseg="who" data-v="esposa">${esc(ridePartner())}</button></div>
     <input type="hidden" name="who" value="${who}">
     <div class="fields2">
-      ${field('Valor', `<input name="amount" inputmode="decimal" required placeholder="0,00" value="${fmtInput(r.amount)}">`)}
+      ${field('Valor', `<input name="amount" inputmode="decimal" required placeholder="0,00" value="${fmtInput(r.amount)}">`, 'money')}
       ${field('Data', `<input name="date" type="date" required value="${r.date || todayStr()}">`)}
     </div>
     ${field('Pago com', `<select name="cardId">${state.cards.map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>Crédito ${esc(c.name)}</option>`).join('')}<option value="" ${sel ? '' : 'selected'}>Débito, Pix ou dinheiro</option></select>`)}
@@ -201,8 +201,8 @@ function formRide(r = {}) {
 }
 function sheetRideWho(t) {
   openSheet(`${sheetHead(`${t.app === '99' ? '99' : 'Uber'} · ${money(t.amount)}`)}
-    <p class="small" style="margin:0 2px 12px">${dayLabel(t.date)} · veio na fatura importada (${esc(t.name)})</p>
-    <div class="small" style="margin:0 2px 6px">De quem foi esta corrida?</div>
+    <p class="sheet-hint">${dayLabel(t.date)} · veio na fatura importada (${esc(t.name)})</p>
+    <div class="field-lbl">De quem foi esta corrida?</div>
     <div class="tiles"><button class="tile" data-action="ride-who" data-id="${t.id}" data-v="eu">${ic('user')}<span>${esc(whoLabel('eu'))}</span></button><button class="tile" data-action="ride-who" data-id="${t.id}" data-v="esposa">${ic('heart')}<span>${esc(ridePartner())}</span></button></div>`);
 }
 function sheetRideCfg() {
@@ -224,21 +224,21 @@ function rideToken() {
 function sheetRideHelp() {
   const base = location.origin + location.pathname, tok = rideToken();
   openSheet(`${sheetHead('Registrar corridas sozinho')}
-    <div class="card" style="margin-top:0"><div class="strong">1. Pela fatura (já funciona)</div>
-      <p class="small" style="line-height:1.55;margin:6px 0 0">Importe a fatura do cartão das corridas todo mês: o app encontra sozinho cada Uber e 99. Você só toca na corrida para dizer se foi sua ou da ${esc(ridePartner())}.</p></div>
+    <div class="card mt-0"><div class="strong">1. Pela fatura (já funciona)</div>
+      <p class="note mt-2">Importe a fatura do cartão das corridas todo mês: o app encontra sozinho cada Uber e 99. Você só toca na corrida para dizer se foi sua ou da ${esc(ridePartner())}.</p></div>
     <div class="card"><div class="strong">2. Na hora da corrida, com o Atalhos do iPhone</div>
-      <p class="small" style="line-height:1.55;margin:6px 0 0">Funciona quando o Uber/99 está configurado para pagar com <b>Apple Pay</b> usando o cartão das corridas.</p>
-      <ol class="small" style="line-height:1.6;padding-left:18px;margin:8px 0 0">
+      <p class="note mt-2">Funciona quando o Uber/99 está configurado para pagar com <b>Apple Pay</b> usando o cartão das corridas.</p>
+      <ol class="note mt-2 steps">
         <li>Abra o app <b>Atalhos</b> → <b>Automação</b> → <b>+</b> → <b>Transação</b>.</li>
         <li>Escolha o cartão das corridas e, em Comerciante, adicione <b>Uber</b> e <b>99</b>. Marque <b>Executar Imediatamente</b>.</li>
         <li>Ação: <b>Abrir URLs</b> com o endereço abaixo, trocando VALOR pela variável <b>Valor</b> e APP pela variável <b>Comerciante</b>:</li>
       </ol>
       <div class="codebox">${esc(base)}?corrida=VALOR&amp;app=APP&amp;quem=eu&amp;t=${tok}</div>
-      <button class="btn outline" style="width:100%;margin-top:10px" data-action="ride-copy" data-url="${esc(base)}?corrida=VALOR&app=APP&quem=eu&t=${tok}">Copiar endereço</button>
-      <p class="small" style="line-height:1.55;margin:8px 0 0">O final <b>t=…</b> é a chave secreta <b>deste aparelho</b>: sem ela o link não registra nada. Não compartilhe. Se a mesma corrida chegar duas vezes em 10 minutos, a repetida é ignorada.</p>
-      <p class="small" style="line-height:1.55;margin:8px 0 0">No iPhone da ${esc(ridePartner())}, entre com a sua conta no Safari, abra esta mesma tela <b>lá</b> e copie o endereço de lá (cada aparelho tem a sua chave), trocando para <b>quem=esposa</b>.</p></div>
+      <button class="btn outline block mt-3" data-action="ride-copy" data-url="${esc(base)}?corrida=VALOR&app=APP&quem=eu&t=${tok}">Copiar endereço</button>
+      <p class="note mt-2">O final <b>t=…</b> é a chave secreta <b>deste aparelho</b>: sem ela o link não registra nada. Não compartilhe. Se a mesma corrida chegar duas vezes em 10 minutos, a repetida é ignorada.</p>
+      <p class="note mt-2">No iPhone da ${esc(ridePartner())}, entre com a sua conta no Safari, abra esta mesma tela <b>lá</b> e copie o endereço de lá (cada aparelho tem a sua chave), trocando para <b>quem=esposa</b>.</p></div>
     <div class="card"><div class="strong">Por que não conectar direto na conta do Uber?</div>
-      <p class="small" style="line-height:1.55;margin:6px 0 0">Uber e 99 não oferecem acesso ao histórico de corridas para apps pessoais. Por isso o caminho é o pagamento (fatura ou Apple Pay).</p></div>`);
+      <p class="note mt-2">Uber e 99 não oferecem acesso ao histórico de corridas para apps pessoais. Por isso o caminho é o pagamento (fatura ou Apple Pay).</p></div>`);
 }
 // Link do atalho: ?corrida=23,50&app=Uber&quem=eu → registra a corrida (mesmo com o app bloqueado)
 function rideFromLink() {

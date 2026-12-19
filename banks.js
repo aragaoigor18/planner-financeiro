@@ -454,14 +454,14 @@ function sheetTx(id) {
   if (!t) { const m = id.startsWith('m-') && state.entries.find(e => e.id === id.slice(2)); if (m) formEntry(m.kind, m); return; }
   const inc = t.amount > 0;
   openSheet(`${sheetHead(esc(t.name))}
-    ${card(`<div class="small">${esc([t.label || (TX_TYPES[t.type] || TX_TYPES.outros).name, accName(t.accountId)].filter(Boolean).join(' · '))}</div>
-      <div class="big ${inc ? 'pos' : ''}">${inc ? '+ ' : '- '}${money(Math.abs(t.amount))}</div>
-      <div class="small" style="margin-top:6px">${dayLabel(t.date)}</div>`)}
+    ${card(`<div class="sum-lbl">${esc([t.label || (TX_TYPES[t.type] || TX_TYPES.outros).name, accName(t.accountId)].filter(Boolean).join(' · '))}</div>
+      <div class="sum-value ${inc ? 'pos' : ''}">${inc ? '+ ' : '- '}${money(Math.abs(t.amount))}</div>
+      <div class="small mt-2">${dayLabel(t.date)}</div>`)}
     <form data-form="tx"><input type="hidden" name="id" value="${esc(t.id)}">
       ${field('Tipo de movimentação', `<select name="type">${Object.entries(TX_TYPES).map(([k, v]) => `<option value="${k}" ${k === t.type ? 'selected' : ''}>${v.name}</option>`).join('')}</select>`)}
-      <div class="small" style="margin:4px 2px 6px">Categoria</div>
+      <div class="field-lbl">Categoria</div>
       ${catChips(inc ? ['salario', ...EXP_CATS] : EXP_CATS, t.category || 'outros')}
-      <label class="field" style="display:flex;align-items:center;gap:10px"><input type="checkbox" name="own" ${t.own ? 'checked' : ''} style="width:auto"><span style="margin:0;font-size:14px;color:var(--text)">Transferência entre minhas contas (não conta como gasto nem receita)</span></label>
+      <label class="field check"><input type="checkbox" name="own" ${t.own ? 'checked' : ''}><span>Transferência entre minhas contas (não conta como gasto nem receita)</span></label>
       <div class="btns"><button type="button" class="btn danger" data-action="del-tx" data-id="${esc(t.id)}">Excluir</button><button class="btn primary">Salvar</button></div>
     </form>`);
 }
@@ -472,10 +472,10 @@ function formAccount(a = {}) {
     ${field('Banco', `<select name="bank">${Object.entries(BANKS).map(([k, v]) => `<option value="${k}" ${k === bank ? 'selected' : ''}>${v.name}</option>`).join('')}</select>`)}
     ${field('Apelido da conta', `<input name="name" placeholder="Ex.: Itaú, Santander" value="${esc(a.name || '')}">`)}
     <div class="fields2">
-      ${field('Saldo atual', `<input name="balance" inputmode="decimal" placeholder="0,00" value="${a.id ? fmtInput(accBal(a)) : ''}">`)}
+      ${field('Saldo atual', `<input name="balance" inputmode="decimal" placeholder="0,00" value="${a.id ? fmtInput(accBal(a)) : ''}">`, 'money')}
       ${field('Saldo em', `<input name="balanceDate" type="date" value="${a.balanceDate || todayStr()}">`)}
     </div>
-    <p class="small" style="margin:0 2px 12px">Ao importar um extrato, o saldo é atualizado automaticamente com o saldo final do arquivo.</p>
+    <p class="sheet-hint">Ao importar um extrato, o saldo é atualizado automaticamente com o saldo final do arquivo.</p>
     <div class="btns">${a.id ? `<button type="button" class="btn danger" data-action="del-acc" data-id="${a.id}">Excluir</button><button type="button" class="btn outline" data-action="import" data-id="${a.id}">Importar</button>` : ''}<button class="btn primary">Salvar</button></div>
   </form>`);
 }
@@ -483,14 +483,14 @@ function sheetImport(accId = '', cardId = '') {
   ui.pendingImport = null; ui.importCard = cardId;
   const ccard = cardId && state.cards.find(x => x.id === cardId);
   if (ccard) return openSheet(`${sheetHead('Importar fatura')}
-    <p class="small" style="line-height:1.5;margin:0 2px 12px">Envie a fatura do cartão <b>${esc(ccard.name)}</b> em <b>PDF</b> ou <b>planilha Excel</b> (xlsx, xls ou csv). PDF: por enquanto só Mercado Pago. Planilha: qualquer banco, desde que tenha colunas de data, descrição e valor. O arquivo é lido só neste aparelho e não é enviado para lugar nenhum.</p>
-    <label class="btn primary" style="width:100%;cursor:pointer">${ic('upload')} Escolher PDF ou planilha<input id="imp-file" type="file" accept=".pdf,.xlsx,.xls,.csv,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv" hidden></label>
-    <div id="imp-status" style="margin-top:12px"></div>`);
+    <p class="sheet-hint">Envie a fatura do cartão <b>${esc(ccard.name)}</b> em <b>PDF</b> ou <b>planilha Excel</b> (xlsx, xls ou csv). PDF: por enquanto só Mercado Pago. Planilha: qualquer banco, desde que tenha colunas de data, descrição e valor. O arquivo é lido só neste aparelho e não é enviado para lugar nenhum.</p>
+    <label class="btn primary block">${ic('upload')} Escolher PDF ou planilha<input id="imp-file" type="file" accept=".pdf,.xlsx,.xls,.csv,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv" hidden></label>
+    <div id="imp-status" class="mt-3"></div>`);
   openSheet(`${sheetHead('Importar extrato ou fatura')}
-    <p class="small" style="line-height:1.5;margin:0 2px 12px">Envie o <b>PDF</b> (ou OFX) do <b>extrato da conta</b> ou da <b>fatura do cartão</b> (PDF ou planilha Excel). Extratos: Itaú, Santander e Mercado Pago. Faturas em PDF: Mercado Pago; em planilha: qualquer banco. O arquivo é lido só neste aparelho e não é enviado para lugar nenhum.</p>
+    <p class="sheet-hint">Envie o <b>PDF</b> (ou OFX) do <b>extrato da conta</b> ou da <b>fatura do cartão</b> (PDF ou planilha Excel). Extratos: Itaú, Santander e Mercado Pago. Faturas em PDF: Mercado Pago; em planilha: qualquer banco. O arquivo é lido só neste aparelho e não é enviado para lugar nenhum.</p>
     ${field('Conta', `<select id="imp-acc"><option value="">Detectar pelo arquivo</option>${state.accounts.map(a => `<option value="${a.id}" ${a.id === accId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>`)}
-    <label class="btn primary" style="width:100%;cursor:pointer">${ic('upload')} Escolher arquivo<input id="imp-file" type="file" accept=".pdf,.ofx,.qfx,.xlsx,.xls,.csv,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv" hidden></label>
-    <div id="imp-status" style="margin-top:12px"></div>`);
+    <label class="btn primary block">${ic('upload')} Escolher arquivo<input id="imp-file" type="file" accept=".pdf,.ofx,.qfx,.xlsx,.xls,.csv,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv" hidden></label>
+    <div id="imp-status" class="mt-3"></div>`);
 }
 async function handleImportFile(file) {
   const st = $('#imp-status');
@@ -510,14 +510,14 @@ async function handleImportFile(file) {
       ui.pendingImport = { type: 'card', res, cardId: c ? c.id : null };
       const lastBuy = res.lines.map(l => l.date).sort().pop();
       const ym = res.due ? ymOf(res.due) : c && c.closingDay && c.dueDay ? invoiceYmFor(c, lastBuy) : ymAdd(ymOf(lastBuy), 1), again = res.due && c && state.invoices[`${c.id}:${ym}`];
-      const ymSel = res.due ? '' : `<div style="margin-top:4px">${field('Fatura que vence em', `<select id="imp-ym">${[-3, -2, -1, 0, 1, 2].map(k => ymAdd(ym, k)).map(y => `<option value="${y}" ${y === ym ? 'selected' : ''}>${cap(monthYear(y))}</option>`).join('')}</select>`)}</div>`;
+      const ymSel = res.due ? '' : `<div class="mt-1">${field('Fatura que vence em', `<select id="imp-ym">${[-3, -2, -1, 0, 1, 2].map(k => ymAdd(ym, k)).map(y => `<option value="${y}" ${y === ym ? 'selected' : ''}>${cap(monthYear(y))}</option>`).join('')}</select>`)}</div>`;
       st.innerHTML = card(`<div class="row"><span class="mc"><i></i><i></i></span><span class="grow strong">${res.bank !== 'outro' ? 'Fatura ' + esc(BANKS[res.bank].name) : res.source === 'sheet' ? 'Fatura em planilha' : 'Fatura do cartão'}</span></div>
-        <div style="margin-top:10px">${field('Colocar no cartão', `<select id="imp-card">${state.cards.map(x => `<option value="${x.id}" ${c && x.id === c.id ? 'selected' : ''}>${esc(x.name)}${x.last4 ? ' · final ' + esc(x.last4) : ''}</option>`).join('')}<option value="" ${c ? '' : 'selected'}>+ Criar novo cartão</option></select>`)}</div>
-        ${res.due ? `<div class="small" style="margin-top:8px">${monthYear(ym)} · vence em ${shortDate(res.due)}</div>` : `<div class="small" style="margin-top:8px;line-height:1.5">A planilha não informa o vencimento. Confira o mês da fatura:</div>${ymSel}`}
-        <div class="row" style="margin-top:10px"><span class="grow small">Total da fatura</span><b>${money(res.total)}</b></div>
-        <div class="row" style="margin-top:6px"><span class="grow small">${res.lines.length} lançamentos (${parc} parcelados)</span><b>${money(purchases)}</b></div>
-        ${res.consumos != null ? `<div class="small" style="margin-top:8px;color:${ok ? 'var(--green)' : 'var(--red)'}">${ok ? '✓ Soma das compras confere com o resumo da fatura' : 'Atenção: a soma das compras não bate com o resumo (' + money(res.consumos) + ')'}</div>` : ''}
-        ${again ? '<div class="small" style="margin-top:6px">Esta fatura já foi importada: ela será substituída.</div>' : ''}
+        <div class="mt-3">${field('Colocar no cartão', `<select id="imp-card">${state.cards.map(x => `<option value="${x.id}" ${c && x.id === c.id ? 'selected' : ''}>${esc(x.name)}${x.last4 ? ' · final ' + esc(x.last4) : ''}</option>`).join('')}<option value="" ${c ? '' : 'selected'}>+ Criar novo cartão</option></select>`)}</div>
+        ${res.due ? `<div class="small mt-2">${monthYear(ym)} · vence em ${shortDate(res.due)}</div>` : `<div class="note">A planilha não informa o vencimento. Confira o mês da fatura:</div>${ymSel}`}
+        <div class="kv mt-2"><span class="grow">Total da fatura</span><b>${money(res.total)}</b></div>
+        <div class="kv"><span class="grow">${res.lines.length} lançamentos (${parc} parcelados)</span><b>${money(purchases)}</b></div>
+        ${res.consumos != null ? `<div class="note ${ok ? 'pos' : 'neg'}">${ok ? '✓ Soma das compras confere com o resumo da fatura' : 'Atenção: a soma das compras não bate com o resumo (' + money(res.consumos) + ')'}</div>` : ''}
+        ${again ? '<div class="note">Esta fatura já foi importada: ela será substituída.</div>' : ''}
         <div class="btns"><button class="btn primary" data-action="confirm-import">Importar fatura</button></div>`);
       return;
     }
@@ -532,11 +532,11 @@ async function handleImportFile(file) {
     ui.pendingImport = { res, accId: acc ? acc.id : null, bank };
     const ins = valid.filter(t => t.amount > 0).reduce((s, t) => s + t.amount, 0), outs = valid.filter(t => t.amount < 0).reduce((s, t) => s - t.amount, 0);
     st.innerHTML = card(`<div class="row">${bankDot(bank, 12)}<span class="grow strong">${esc(acc ? acc.name : BANKS[bank].name)}${acc ? '' : ' <span class="badge soon">nova conta</span>'}</span></div>
-      <div class="small" style="margin-top:8px">${valid.length} lançamentos de ${shortDate(dates[0])} a ${shortDate(dates[dates.length - 1])}</div>
-      <div class="row" style="margin-top:10px"><span class="grow small">Entradas</span><b class="pos">${money(ins)}</b></div>
-      <div class="row" style="margin-top:6px"><span class="grow small">Saídas</span><b>${money(outs)}</b></div>
-      ${res.balance != null ? `<div class="row" style="margin-top:6px"><span class="grow small">Saldo final ${res.balanceDate ? 'em ' + shortDate(res.balanceDate) : ''}</span><b>${money(res.balance)}</b></div>` : ''}
-      ${future ? `<div class="small" style="margin-top:10px;line-height:1.5;color:var(--red)">${future} lançamento${future > 1 ? 's' : ''} com data futura (agendado${future > 1 ? 's' : ''}) ${future > 1 ? 'ficarão' : 'ficará'} de fora: ${res.txs.filter(t => t.date > todayStr()).slice(0, 3).map(t => `${esc(t.name || t.label)} ${money(Math.abs(t.amount))} em ${shortDate(t.date)}`).join('; ')}${future > 3 ? '…' : ''}. Importe de novo depois da data para incluí-los.</div>` : ''}
+      <div class="small mt-2">${valid.length} lançamentos de ${shortDate(dates[0])} a ${shortDate(dates[dates.length - 1])}</div>
+      <div class="kv mt-2"><span class="grow">Entradas</span><b class="pos">${money(ins)}</b></div>
+      <div class="kv"><span class="grow">Saídas</span><b>${money(outs)}</b></div>
+      ${res.balance != null ? `<div class="kv"><span class="grow">Saldo final ${res.balanceDate ? 'em ' + shortDate(res.balanceDate) : ''}</span><b>${money(res.balance)}</b></div>` : ''}
+      ${future ? `<div class="note neg">${future} lançamento${future > 1 ? 's' : ''} com data futura (agendado${future > 1 ? 's' : ''}) ${future > 1 ? 'ficarão' : 'ficará'} de fora: ${res.txs.filter(t => t.date > todayStr()).slice(0, 3).map(t => `${esc(t.name || t.label)} ${money(Math.abs(t.amount))} em ${shortDate(t.date)}`).join('; ')}${future > 3 ? '…' : ''}. Importe de novo depois da data para incluí-los.</div>` : ''}
       <div class="btns"><button class="btn primary" data-action="confirm-import">Importar</button></div>`);
   } catch (err) {
     console.error(err);
@@ -759,12 +759,12 @@ function sheetCardTx(id) {
   const t = state.cardTx.find(x => x.id === id); if (!t) return;
   const c = state.cards.find(x => x.id === t.cardId);
   openSheet(`${sheetHead(esc(t.name))}
-    ${card(`<div class="small">${esc(c ? c.name : 'Cartão')}${t.last4 ? ' · final ' + esc(t.last4) : ''}${t.of > 1 ? ` · parcela ${t.n}/${t.of}` : ''}</div>
-      <div class="big">${money(t.amount)}</div>
+    ${card(`<div class="sum-lbl">${esc(c ? c.name : 'Cartão')}${t.last4 ? ' · final ' + esc(t.last4) : ''}${t.of > 1 ? ` · parcela ${t.n}/${t.of}` : ''}</div>
+      <div class="sum-value">${money(t.amount)}</div>
       ${t.of > 1 ? `<div class="small">Total da compra: ${money(t.amount * t.of)}</div>` : ''}
-      <div class="small" style="margin-top:6px">Compra em ${dayLabel(t.date)} · fatura de ${monthYear(t.ym)}</div>`)}
+      <div class="small mt-2">Compra em ${dayLabel(t.date)} · fatura de ${monthYear(t.ym)}</div>`)}
     <form data-form="ctx"><input type="hidden" name="id" value="${esc(t.id)}">
-      <div class="small" style="margin:4px 2px 6px">Categoria</div>
+      <div class="field-lbl">Categoria</div>
       ${catChips(EXP_CATS, t.category || 'outros')}
       <div class="btns"><button class="btn primary">Salvar</button></div>
     </form>`);
