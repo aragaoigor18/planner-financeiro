@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '23 · correções da auditoria (etapa 1)';
+const APP_VERSION = '24 · sincronização (etapa 1.5)';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -96,30 +96,54 @@ const CARD_COLORS = ['#EC7000', '#1E1B6E', '#2B2B2E', '#8A05BE', '#0B7A4B', '#B4
 
 // ================= Estado =================
 const blank = () => ({
-  v: 2, profile: { name: '', fullName: '', balance: 0 }, cards: [], recurring: [], entries: [], accounts: [], tx: [], catMemory: {}, cardTx: [], invoices: {}, skipInv: {}, paidAdj: {}, rideWho: {}, rideCfg: {}, tomb: {},
+  v: 3, profile: { name: '', fullName: '', base: 0, baseAt: 0 }, cards: [], recurring: [], entries: [], accounts: [], tx: [], catMemory: {}, cardTx: [], invoices: {}, skipInv: {}, paidAdj: {}, rideWho: {}, rideCfg: {}, tomb: {},
   paid: {}, overrides: {}, hidden: false,
 });
 let state = load();
 function load() {
-  try { return Object.assign(blank(), JSON.parse(localStorage.getItem(STORE)) || {}); }
+  try { return migrateState(Object.assign(blank(), JSON.parse(localStorage.getItem(STORE)) || {})); }
   catch { return blank(); }
 }
-// Lápides (tombstones) para a sincronização: cada exclusão fica anotada por 120 dias, para que a junção
-// com o outro aparelho não "ressuscite" o que foi apagado. Valor > 0 = apagado em (ms); < 0 = (re)criado em.
+// Schema 3 (v24): o saldo deixa de ser um número gravado (e sincronizado, o que fazia Mac e iPhone divergirem).
+// Cada conta (e o perfil, para quem não cadastrou contas) guarda um saldo de ABERTURA: base + baseAt (hora em
+// que foi informado). O saldo mostrado = base + pagamentos marcados depois dessa hora (paidAdj com "at").
+// Migração automática: o saldo que estava gravado vira a abertura, com a hora da migração.
+function migrateState(s, at = Date.now()) {
+  if ((s.v || 0) >= 3) return s;
+  const r2 = n => Math.round((+n || 0) * 100) / 100;
+  for (const a of s.accounts || []) { if (a.base == null) { a.base = r2(a.balance); a.baseAt = at; } delete a.balance; }
+  const p = s.profile ||= {};
+  if (p.base == null) { p.base = r2(p.balance); p.baseAt = at; }
+  delete p.balance;
+  s.v = 3;
+  return s;
+}
+// Relógio da sincronização (state.tomb): para cada item/chave, quando mudou e se foi apagado.
+//   valor > 0 = apagado em (ms) · valor < 0 = criado/alterado em (ms). Itens de listas guardam também upd/dev.
+// Na junção com o outro aparelho vence a versão MAIS RECENTE de cada item (não mais "este aparelho vence").
 const TOMB_ARR = ['cards', 'recurring', 'entries', 'accounts', 'tx', 'cardTx'];
-const TOMB_OBJ = ['paid', 'paidAdj', 'invoices', 'overrides', 'skipInv', 'rideWho'];
+const TOMB_OBJ = ['paid', 'paidAdj', 'invoices', 'overrides', 'skipInv', 'rideWho', 'catMemory', 'rideCfg', 'profile'];
+const TOMB_TOP = ['hidden'];
+const DEVICE_ID = (() => { let d = localStorage.getItem('planner.device'); if (!d) { d = Math.random().toString(36).slice(2, 8); localStorage.setItem('planner.device', d); } return d; })();
 function trackTombs(prev, cur) {
   if (!prev) return;
-  const now = Date.now(), tomb = cur.tomb ||= {};
+  const now = Date.now(), tomb = cur.tomb ||= {}, J = JSON.stringify;
   for (const k of TOMB_ARR) {
-    const ids = new Set((cur[k] || []).map(x => x && x.id));
-    for (const x of prev[k] || []) if (x && x.id && !ids.has(x.id)) tomb[k + '|' + x.id] = now;
+    const before = new Map((prev[k] || []).map(x => [x && x.id, x])), ids = new Set();
+    for (const x of cur[k] || []) {
+      if (!x || !x.id) continue;
+      ids.add(x.id);
+      const p = before.get(x.id);
+      if (!p || J(p) !== J(x)) { x.upd = now; x.dev = DEVICE_ID; if (tomb[k + '|' + x.id] > 0) tomb[k + '|' + x.id] = -now; } // recriado: vence a lápide antiga
+    }
+    for (const id of before.keys()) if (id && !ids.has(id)) tomb[k + '|' + id] = now;
   }
   for (const k of TOMB_OBJ) {
     const P = prev[k] || {}, C = cur[k] || {};
     for (const key in P) if (!(key in C)) tomb[k + '|' + key] = now;
-    for (const key in C) if (!(key in P)) tomb[k + '|' + key] = -now; // criado agora: vence uma exclusão mais antiga do outro aparelho
+    for (const key in C) if (!(key in P) || J(P[key]) !== J(C[key])) tomb[k + '|' + key] = -now;
   }
+  for (const k of TOMB_TOP) if (J(prev[k]) !== J(cur[k])) tomb['top|' + k] = -now;
   const old = now - 120 * 864e5;
   for (const k in tomb) if (Math.abs(tomb[k]) < old) delete tomb[k];
 }
@@ -244,7 +268,7 @@ function setPaid(ev, val) {
     state.paid[ev.key] = true;
     const amt = sign(ev) * ev.amount, acc = ev.accountId || null;
     if (ev.date && ev.date > todayStr()) state.paidAdj[ev.key] = { amt, acc, on: ev.date, pending: true };
-    else { adjustBalance(amt, acc); state.paidAdj[ev.key] = { amt, acc }; }
+    else state.paidAdj[ev.key] = { amt, acc, at: Date.now() }; // o saldo é calculado a partir daqui
   } else {
     delete state.paid[ev.key];
     undoPaidAdj(ev.key, ev);
@@ -255,17 +279,36 @@ function setPaid(ev, val) {
 // já é o do banco e não muda; marcação antiga (antes do registro) desfaz pelo valor do item.
 function undoPaidAdj(key, ev) {
   const adj = (state.paidAdj || {})[key];
-  if (adj) { if (!adj.pending) adjustBalance(-adj.amt, adj.acc); delete state.paidAdj[key]; return; }
+  if (adj) { delete state.paidAdj[key]; return; } // sem o registro, o saldo calculado volta sozinho
   if (!ev || state.tx.some(t => t.matched === key)) return;
   adjustBalance(-sign(ev) * ev.amount, ev.accountId);
 }
 // Pagamentos marcados com data futura saem do saldo quando o dia chega
 function settlePaidAdj() {
   const t = todayStr(); let changed = false;
-  for (const a of Object.values(state.paidAdj || {})) if (a && a.pending && a.on <= t) { adjustBalance(a.amt, a.acc); delete a.pending; delete a.on; changed = true; }
+  for (const a of Object.values(state.paidAdj || {})) if (a && a.pending && a.on <= t) { a.at = Date.now(); delete a.pending; delete a.on; changed = true; }
   if (changed) save();
 }
 const pendingPaid = key => !!((state.paidAdj || {})[key] || {}).pending;
+// Mantém "pago" e ajustes de saldo coerentes com os itens (item 11): conta fixa/lançamento pago que teve o valor,
+// a conta ou o "valor só neste mês" alterado passa a valer o novo valor; item, conta fixa ou cartão excluído
+// leva junto as marcações órfãs (e o saldo calculado se ajusta sozinho). Faturas pagas não são repactuadas:
+// o valor pago é o que foi pago.
+function repricePaid() {
+  const P = state.paid, A = state.paidAdj ||= {}, has = (arr, id) => arr.some(x => x.id === id);
+  const alive = k => { const [t, id] = k.split(':'); return t === 'e' ? has(state.entries, id) : t === 'r' ? has(state.recurring, id) : t === 'c' ? has(state.cards, id) : true; };
+  let ch = false;
+  for (const k of new Set([...Object.keys(P), ...Object.keys(A)])) {
+    if (k.startsWith('x:')) continue;
+    if (!alive(k)) { delete P[k]; delete A[k]; ch = true; continue; }
+    const a = A[k]; if (!a || !a.amt || a.recon || !/^[er]:/.test(k)) continue;
+    let ev; try { ev = findEv(k); } catch { ev = null; }
+    if (!ev) continue;
+    const amt = sign(ev) * ev.amount, acc = ev.accountId || null;
+    if (Math.abs(amt - a.amt) >= 0.005 || (a.acc || null) !== acc) { a.amt = amt; a.acc = acc; ch = true; }
+  }
+  return ch;
+}
 
 // ================= Componentes =================
 function itemRow(ev, opts = {}) {
@@ -349,6 +392,7 @@ function viewHome() {
     <button class="avatar-btn" data-tab="profile" aria-label="Perfil">${avatarHtml()}</button>
     <button data-tab="profile" style="text-align:left"><h1>Olá, ${esc(name)}</h1><div class="sub">${dayLabel(t)}</div></button>
     <div class="spacer"></div>
+    <span id="sync-ind"></span>
     <button class="icon-btn" data-action="toggle-hide" aria-label="Mostrar/ocultar valores">${ic(state.hidden ? 'eyeoff' : 'eye')}</button>
   </div></header>
   <div class="hero"><div class="wrap">
@@ -358,7 +402,7 @@ function viewHome() {
           <div class="card-head">${ic('wallet')}<span class="grow">${hasAccounts() ? 'Saldo nas contas' : 'Meu saldo'}</span><button class="small" data-action="${hasAccounts() ? 'import' : 'edit-balance'}" style="color:var(--navy);font-weight:600">${hasAccounts() ? 'Importar extrato' : 'Atualizar'}</button></div>
           <div class="label">${hasAccounts() ? 'Total em ' + state.accounts.length + (state.accounts.length > 1 ? ' contas' : ' conta') : 'Saldo em conta hoje'}</div>
           <div class="big ${bal < 0 ? 'neg' : ''}">${money(bal)}</div>
-          ${hasAccounts() ? state.accounts.map(a => `<button class="row" data-action="edit-acc" data-id="${a.id}" style="width:100%;margin-top:10px">${bankDot(a.bank)}<span class="grow small" style="text-align:left">${esc(a.name)}</span><span class="strong ${a.balance < 0 ? 'neg' : ''}">${money(a.balance)}</span></button>`).join('') : ''}
+          ${hasAccounts() ? state.accounts.map(a => `<button class="row" data-action="edit-acc" data-id="${a.id}" style="width:100%;margin-top:10px">${bankDot(a.bank)}<span class="grow small" style="text-align:left">${esc(a.name)}</span><span class="strong ${accBal(a) < 0 ? 'neg' : ''}">${money(accBal(a))}</span></button>`).join('') : ''}
           <div class="sep"></div>
           <div class="row"><span class="grow small">Previsto para ${shortDate(mkDate(ym, dim(ym)))}</span><span class="mid ${endBal < 0 ? 'neg' : ''}">${money(endBal)}</span></div>
           <div class="row" style="margin-top:8px"><span class="grow small">A receber no mês</span><span class="strong pos">${money(sum(toRecv))}</span></div>
@@ -562,7 +606,7 @@ function viewProfile() {
     ${card(`
       ${linkRow('user', 'Meu nome', esc(state.profile.name || '—'), 'edit-name')}
       ${linkRow('user', 'Nome completo', esc(state.profile.fullName || '—'), 'edit-fullname')}
-      ${hasAccounts() ? '' : linkRow('wallet', 'Saldo em conta', money(state.profile.balance), 'edit-balance')}
+      ${hasAccounts() ? '' : linkRow('wallet', 'Saldo em conta', money(profBal()), 'edit-balance')}
       ${linkRow('card', 'Meus cartões', state.cards.length, 'go-cards')}
       ${linkRow('repeat', 'Contas e receitas fixas', state.recurring.length, 'go-pay')}
     `)}
@@ -597,7 +641,8 @@ function openSheet(html) {
   $('#sheet-root').innerHTML = `<div class="overlay" data-action="close-sheet"><div class="sheet"><div class="grab"></div>${html}</div></div>`;
   const f = $('#sheet-root input:not([type=hidden])'); if (f && matchMedia('(min-width:900px)').matches) f.focus();
 }
-const closeSheet = () => { $('#sheet-root').innerHTML = ''; };
+// Fechar a folha redesenha a tela se chegaram dados da nuvem enquanto ela estava aberta
+const closeSheet = () => { $('#sheet-root').innerHTML = ''; if (ui.renderPending && !ui.gate && !(typeof lk !== 'undefined' && lk.locked)) render(); };
 const sheetHead = t => `<h3><span>${t}</span><button class="icon-btn" data-action="close-sheet">${ic('close')}</button></h3>`;
 const field = (label, input) => `<label class="field"><span>${label}</span>${input}</label>`;
 const catChips = (cats, sel) => `<div class="chips">${cats.map(k => `<button type="button" class="chip ${k === sel ? 'on' : ''}" data-chip="category" data-v="${k}">${ic(CATS[k].icon)}${CATS[k].name}</button>`).join('')}</div><input type="hidden" name="category" value="${sel}">`;
@@ -690,7 +735,7 @@ function sheetEvent(ev) {
 function sheetBalance() {
   openSheet(`${sheetHead('Saldo em conta hoje')}
   <form data-form="balance">
-    ${field('Quanto você tem na conta agora?', `<input name="balance" inputmode="decimal" value="${fmtInput(state.profile.balance)}">`)}
+    ${field('Quanto você tem na conta agora?', `<input name="balance" inputmode="decimal" value="${fmtInput(profBal())}">`)}
     <p class="small" style="margin:0 2px 12px">Use o valor do app do seu banco. A previsão do calendário parte daqui.</p>
     <div class="btns"><button class="btn primary">Salvar</button></div>
   </form>`);
@@ -739,7 +784,7 @@ function loadDemo() {
   const t = todayStr(), ym = ymOf(t), d = n => mkDate(ym, n);
   const c1 = uid(), c2 = uid();
   replaceState(Object.assign(blank(), {
-    profile: { name: state.profile.name || '', balance: 1850 },
+    profile: { name: state.profile.name || '', base: 1850, baseAt: Date.now() },
     cards: [
       { id: c1, name: 'Platinum', last4: '6156', color: '#EC7000', closingDay: 30, dueDay: 7, limit: 4000 },
       { id: c2, name: 'Multiplo Gold', last4: '8118', color: '#1E1B6E', closingDay: 25, dueDay: 2, limit: 800 },
@@ -806,7 +851,7 @@ document.addEventListener('click', e => {
     case 'edit-fullname': openSheet(`${sheetHead('Nome completo')}<form data-form="fullname">${field('Como aparece nos extratos', `<input name="fullName" value="${esc(state.profile.fullName || '')}">`)}<p class="small" style="margin:0 2px 12px">Usado para reconhecer Pix e transferências entre as suas próprias contas.</p><div class="btns"><button class="btn primary">Salvar</button></div></form>`); break;
     case 'new-acc': formAccount(); break;
     case 'edit-acc': formAccount(state.accounts.find(a => a.id === ds.id)); break;
-    case 'del-acc': if (confirm('Excluir esta conta e os lançamentos importados dela?')) { state.accounts = state.accounts.filter(a => a.id !== ds.id); state.tx = state.tx.filter(t => t.accountId !== ds.id); if (ui.extAcc === ds.id) ui.extAcc = null; save(); closeSheet(); render(); } break;
+    case 'del-acc': if (confirm('Excluir esta conta e os lançamentos importados dela?')) { state.accounts = state.accounts.filter(a => a.id !== ds.id); state.tx = state.tx.filter(t => t.accountId !== ds.id); for (const a of Object.values(state.paidAdj || {})) if (a && a.acc === ds.id) a.acc = 'gone:' + ds.id; /* saiu junto com a conta */ if (ui.extAcc === ds.id) ui.extAcc = null; save(); closeSheet(); render(); } break;
     case 'import': sheetImport(ds.id || ''); break;
     case 'import-card': sheetImport('', ds.id); break;
     case 'confirm-import': confirmImport(); break;
@@ -855,8 +900,8 @@ document.addEventListener('click', e => {
     case 'edit-card': formCard(state.cards.find(c => c.id === ds.id)); break;
     case 'edit-entry': { const en = state.entries.find(x => x.id === ds.id); if (en) formEntry(en.kind, en); break; }
     case 'del-entry': if (confirm('Excluir este lançamento?')) { forgetEntry(ds.id); save(); closeSheet(); render(); } break;
-    case 'del-rec': if (confirm('Excluir esta conta fixa de todos os meses?')) { state.recurring = state.recurring.filter(x => x.id !== ds.id); save(); closeSheet(); render(); } break;
-    case 'del-card': if (confirm('Excluir o cartão e todas as compras dele?')) { state.cards = state.cards.filter(x => x.id !== ds.id); state.entries = state.entries.filter(x => x.cardId !== ds.id); state.cardTx = state.cardTx.filter(x => x.cardId !== ds.id); for (const k in state.invoices) if (k.startsWith(ds.id + ':')) delete state.invoices[k]; ui.cardIdx = 0; save(); closeSheet(); render(); } break;
+    case 'del-rec': if (confirm('Excluir esta conta fixa de todos os meses?')) { state.recurring = state.recurring.filter(x => x.id !== ds.id); repricePaid(); save(); closeSheet(); render(); } break;
+    case 'del-card': if (confirm('Excluir o cartão e todas as compras dele?')) { state.cards = state.cards.filter(x => x.id !== ds.id); state.entries = state.entries.filter(x => x.cardId !== ds.id); state.cardTx = state.cardTx.filter(x => x.cardId !== ds.id); for (const k in state.invoices) if (k.startsWith(ds.id + ':')) delete state.invoices[k]; repricePaid(); ui.cardIdx = 0; save(); closeSheet(); render(); } break;
     case 'ics': exportIcs(); break;
     case 'export': exportBackup(); break;
     case 'restore-backup': importBackup(); break;
@@ -896,9 +941,10 @@ document.addEventListener('submit', e => {
   } else if (type === 'recurring') {
     const amount = posMoney(d.amount); if (amount === null) return;
     const r = { id: d.id || uid(), kind: d.kind, name: d.name.trim(), amount, day: Math.min(31, Math.max(1, +d.day || 1)), category: d.category, start: d.start || ymOf(todayStr()), end: d.end || null, accountId: d.accountId || null };
+    if (r.end && r.end < r.start) return alert('O mês de término não pode ser antes do mês de início.');
     const old = state.recurring.find(x => x.id === r.id);
     old ? Object.assign(old, r) : state.recurring.push(r);
-    save(); closeSheet(); render(); toast('Conta fixa salva');
+    repricePaid(); save(); closeSheet(); render(); toast('Conta fixa salva');
   } else if (type === 'card') {
     const limit = (d.limit || '').trim() ? posMoney(d.limit, 'o limite') : 0; if (limit === null) return; // limite é opcional
     const c = { id: d.id || uid(), name: d.name.trim(), last4: d.last4.trim(), color: d.color, limit, closingDay: Math.min(31, Math.max(1, +d.closingDay)), dueDay: Math.min(31, Math.max(1, +d.dueDay)) };
@@ -908,13 +954,14 @@ document.addEventListener('submit', e => {
     save(); closeSheet(); render(); toast('Cartão salvo');
   } else if (type === 'override') {
     const v = posMoney(d.amount); if (v === null) return;
-    state.overrides[d.key] = v; save(); closeSheet(); render(); toast('Valor do mês atualizado');
+    state.overrides[d.key] = v; repricePaid(); save(); closeSheet(); render(); toast('Valor do mês atualizado');
   } else if (type === 'balance') {
-    state.profile.balance = parseMoney(d.balance); save(); closeSheet(); render(); toast('Saldo atualizado');
+    setAnchor(state.profile, parseMoney(d.balance), todayStr()); save(); closeSheet(); render(); toast('Saldo atualizado');
   } else if (type === 'account') {
-    const a = { id: d.id || uid(), bank: d.bank, name: d.name.trim() || BANKS[d.bank].name, balance: parseMoney(d.balance), balanceDate: d.balanceDate || todayStr() };
-    const old = state.accounts.find(x => x.id === a.id);
-    old ? Object.assign(old, a) : state.accounts.push(a);
+    const a = { id: d.id || uid(), bank: d.bank, name: d.name.trim() || BANKS[d.bank].name };
+    const old = state.accounts.find(x => x.id === a.id), bal = parseMoney(d.balance), date = d.balanceDate || todayStr();
+    if (old) { Object.assign(old, a); if (Math.abs(bal - accBal(old)) >= 0.005 || date !== old.balanceDate) setAnchor(old, bal, date); } // só vira nova abertura se o saldo mudou
+    else { setAnchor(a, bal, date); state.accounts.push(a); }
     save(); closeSheet(); render(); toast('Conta salva');
   } else if (type === 'ctx') {
     const t = state.cardTx.find(x => x.id === d.id);
@@ -948,6 +995,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) sett
 
 document.addEventListener('DOMContentLoaded', () => {
   settlePaidAdj();
+  if (repricePaid()) save();
   if (typeof cleanupState === 'function') cleanupState();
   if (typeof rideFromLink === 'function') rideFromLink(); // atalho do iPhone: registra a corrida antes de pedir PIN
   const go = () => typeof lockGate === 'function' ? lockGate(() => render()) : render();

@@ -1,15 +1,37 @@
-// Regras do Firestore do projeto planner-sync-f5219 (cópia das regras publicadas no console em 18/12/2026).
-// Cada conta só lê e grava a PRÓPRIA pasta users/{uid}/sync/*; os dados já chegam criptografados (AES-GCM)
-// e o Firebase nunca recebe a chave. Gravação limitada a 4 campos por documento (meta: rev, chunks, at, device;
-// partes: rev, data). Excluir não é permitido pelo app (delete cai na verificação de tamanho e é negado).
-// Para alterar: Firebase Console → Firestore → Regras → colar este arquivo → Publicar.
+// Regras do Firestore do projeto planner-sync-f5219 (v24).
+// Para publicar: Firebase Console → Firestore → Regras → colar este arquivo → Publicar.
+//
+// Cada conta só lê e grava a PRÓPRIA pasta users/{uid}/sync/*. Os dados já chegam criptografados (AES-GCM)
+// e o Firebase nunca recebe a chave. Além de quem pode, as regras conferem o formato:
+//  - meta: exatamente rev, chunks, at, app; rev sempre maior que o anterior (ninguém volta a nuvem para trás);
+//    app >= 24 (versões antigas do app, que sobrescreviam sem conferir, não conseguem mais gravar).
+//  - partes p0..p15: exatamente rev e data; data é texto de no máximo 600.000 caracteres.
+//  - part0..: formato da v23, só leitura (para a v24 conseguir ler a nuvem antiga na primeira vez).
+//  - nada pode ser apagado.
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Planner Financeiro: cada pessoa só lê e grava a própria pasta (dados já chegam criptografados)
+    function own(uid) { return request.auth != null && request.auth.uid == uid; }
+
+    match /users/{uid}/sync/meta {
+      allow get: if own(uid);
+      allow create, update: if own(uid)
+        && request.resource.data.keys().hasOnly(['rev', 'chunks', 'at', 'app'])
+        && request.resource.data.keys().hasAll(['rev', 'chunks', 'at', 'app'])
+        && request.resource.data.rev is int && request.resource.data.rev > 0
+        && (resource == null || request.resource.data.rev > resource.data.rev)
+        && request.resource.data.chunks is int && request.resource.data.chunks >= 1 && request.resource.data.chunks <= 16
+        && request.resource.data.at is string && request.resource.data.at.size() <= 64
+        && request.resource.data.app is int && request.resource.data.app >= 24 && request.resource.data.app < 1000;
+    }
+
     match /users/{uid}/sync/{doc} {
-      allow read, write: if request.auth != null && request.auth.uid == uid
-        && (request.method == 'get' || request.method == 'list' || request.resource.data.size() <= 4);
+      allow get: if own(uid) && (doc.matches('p[0-9]{1,2}') || doc.matches('part[0-9]{1,2}'));
+      allow create, update: if own(uid) && doc.matches('p[0-9]{1,2}')
+        && request.resource.data.keys().hasOnly(['rev', 'data'])
+        && request.resource.data.keys().hasAll(['rev', 'data'])
+        && request.resource.data.rev is int && request.resource.data.rev > 0
+        && request.resource.data.data is string && request.resource.data.data.size() <= 600000;
     }
   }
 }

@@ -277,7 +277,7 @@ function applyImport(acc, res) {
     state.tx.push(tx); added.push(tx); seen.add(id);
   }
   if (res.balance != null && !isNaN(res.balance) && (!acc.balanceDate || (res.balanceDate || today) >= acc.balanceDate)) {
-    acc.balance = round2(res.balance); acc.balanceDate = res.balanceDate || today;
+    setAnchor(acc, res.balance, res.balanceDate || today); // saldo final do extrato vira a nova abertura
   }
   const matched = reconcile(added);
   save();
@@ -327,20 +327,32 @@ function reconcile(txs) {
 
 // ---------- Saldos ----------
 const hasAccounts = () => state.accounts.length > 0;
-const totalBalance = () => hasAccounts() ? round2(state.accounts.reduce((s, a) => s + (a.balance || 0), 0)) : state.profile.balance;
-function adjustBalance(delta, accountId) {
-  if (hasAccounts()) {
-    const a = state.accounts.find(x => x.id === accountId) || state.accounts[0];
-    a.balance = round2((a.balance || 0) + delta);
-  } else state.profile.balance = round2(state.profile.balance + delta);
+// Saldo DERIVADO (schema 3): abertura (base, informada em baseAt) + pagamentos marcados depois dela.
+// Nada de "saldo" gravado: Mac e iPhone chegam sempre ao mesmo número a partir dos mesmos dados.
+const adjActive = (x, since) => x && !x.pending && x.amt && x.at > (since || 0) && !String(x.acc || '').startsWith('gone:'); // gone: conta excluída
+function accBal(a) {
+  const first = state.accounts[0], ids = new Set(state.accounts.map(c => c.id));
+  let s = a.base || 0;
+  for (const x of Object.values(state.paidAdj || {})) if (adjActive(x, a.baseAt) && ((ids.has(x.acc) ? x.acc : first && first.id) === a.id)) s += x.amt;
+  return round2(s);
 }
+function profBal() {
+  const p = state.profile; let s = p.base || 0;
+  for (const x of Object.values(state.paidAdj || {})) if (adjActive(x, p.baseAt)) s += x.amt;
+  return round2(s);
+}
+const totalBalance = () => hasAccounts() ? round2(state.accounts.reduce((s, a) => s + accBal(a), 0)) : profBal();
+// Ajuste avulso (ex.: desmarcar um pago antigo, de antes do registro): vira um lançamento no registro de ajustes
+function adjustBalance(delta, accountId) { (state.paidAdj ||= {})['x:' + uid()] = { amt: round2(delta), acc: accountId || null, at: Date.now() }; }
+// Novo saldo informado (à mão ou pelo extrato): vira a abertura, e os ajustes anteriores deixam de contar
+function setAnchor(target, amount, date) { target.base = round2(amount); target.baseAt = Date.now(); if (date) target.balanceDate = date; }
 const accName = id => { const a = state.accounts.find(x => x.id === id); return a ? a.name : ''; };
 const bankDot = (bank, size = 10) => `<i style="display:inline-block;width:${size}px;height:${size}px;border-radius:50%;background:${(BANKS[bank] || BANKS.outro).color};flex:none"></i>`;
 function accountTile(a) {
   return `<button class="item" data-action="edit-acc" data-id="${a.id}">
     <div class="ic" style="background:${(BANKS[a.bank] || BANKS.outro).color}1A;color:${(BANKS[a.bank] || BANKS.outro).color}">${ic('bank')}</div>
     <div class="grow"><div class="t">${esc(a.name)}</div><div class="s">${a.balanceDate ? 'Saldo em ' + shortDate(a.balanceDate) : 'Saldo informado'}</div></div>
-    <div class="v ${a.balance < 0 ? 'neg' : ''}">${money(a.balance)}</div></button>`;
+    <div class="v ${accBal(a) < 0 ? 'neg' : ''}">${money(accBal(a))}</div></button>`;
 }
 
 // ---------- Movimentação do mês ----------
@@ -454,7 +466,7 @@ function formAccount(a = {}) {
     ${field('Banco', `<select name="bank">${Object.entries(BANKS).map(([k, v]) => `<option value="${k}" ${k === bank ? 'selected' : ''}>${v.name}</option>`).join('')}</select>`)}
     ${field('Apelido da conta', `<input name="name" placeholder="Ex.: Itaú, Santander" value="${esc(a.name || '')}">`)}
     <div class="fields2">
-      ${field('Saldo atual', `<input name="balance" inputmode="decimal" placeholder="0,00" value="${fmtInput(a.balance)}">`)}
+      ${field('Saldo atual', `<input name="balance" inputmode="decimal" placeholder="0,00" value="${a.id ? fmtInput(accBal(a)) : ''}">`)}
       ${field('Saldo em', `<input name="balanceDate" type="date" value="${a.balanceDate || todayStr()}">`)}
     </div>
     <p class="small" style="margin:0 2px 12px">Ao importar um extrato, o saldo é atualizado automaticamente com o saldo final do arquivo.</p>
@@ -542,7 +554,7 @@ function confirmImport() {
     return;
   }
   let acc = state.accounts.find(a => a.id === p.accId);
-  if (!acc) { acc = { id: uid(), bank: p.bank, name: BANKS[p.bank].name, balance: 0, balanceDate: null }; state.accounts.push(acc); }
+  if (!acc) { acc = { id: uid(), bank: p.bank, name: BANKS[p.bank].name, base: 0, baseAt: Date.now(), balanceDate: null }; state.accounts.push(acc); }
   if (p.res.holder && !state.profile.fullName) state.profile.fullName = p.res.holder;
   const r = applyImport(acc, p.res);
   ui.pendingImport = null; closeSheet();
@@ -632,7 +644,7 @@ function sameInvoice(oldLines, newLines) {
 }
 function refundPaid(key) { // fatura marcada como paga à mão e depois excluída: devolve o valor ao saldo
   const adj = (state.paidAdj || {})[key];
-  if (adj) { if (!adj.pending) adjustBalance(-adj.amt, adj.acc); delete state.paidAdj[key]; }
+  if (adj) delete state.paidAdj[key]; // o saldo é recalculado sem ele
   delete state.paid[key];
 }
 function removeImportedInvoice(cardId, ym) {
@@ -641,18 +653,33 @@ function removeImportedInvoice(cardId, ym) {
   delete state.invoices[`${cardId}:${ym}`];
   delete state.paid[`c:${cardId}:${ym}`];
 }
-// Limpa cópias que já existem: fica a versão do mês mais recente
+// Limpa cópias que já existem: fica a versão do mês mais recente.
+// Item 14: no MESMO cartão vale a comparação normal (fatura importada no mês errado). Entre cartões DIFERENTES
+// só é cópia se for o mesmo cartão físico cadastrado duas vezes (mesmo final, ou mesmo nome) E as compras e o
+// total forem idênticos — assim a fatura legítima de outro cartão nunca é apagada por ter compras parecidas.
+function identicalInvoice(a, b, la, lb) {
+  if (la.length !== lb.length || !la.length) return false;
+  const ia = state.invoices[`${a.cid}:${a.ym}`] || {}, ib = state.invoices[`${b.cid}:${b.ym}`] || {};
+  if (Math.abs((ia.total || 0) - (ib.total || 0)) >= 0.01) return false;
+  const pool = {}; for (const l of lb) { const k = txSig(l); pool[k] = (pool[k] || 0) + 1; }
+  return la.every(l => pool[txSig(l)]-- > 0);
+}
+function sameCardTwice(cidA, cidB) {
+  const A = state.cards.find(c => c.id === cidA), B = state.cards.find(c => c.id === cidB);
+  if (!A || !B) return false;
+  return (A.last4 && B.last4) ? A.last4 === B.last4 : norm(A.name) === norm(B.name);
+}
 function dedupeImportedInvoices() {
-  // compara todas as faturas importadas, inclusive de cartões diferentes (ex.: dois cartões "Santander")
   const all = Object.keys(state.invoices).map(k => { const [cid, ym] = k.split(':'); return { cid, ym, at: state.invoices[k].importedAt || '' }; })
     .filter(x => state.cards.some(c => c.id === x.cid))
     .sort((a, b) => a.ym.localeCompare(b.ym) || a.at.localeCompare(b.at));
   const lines = x => state.cardTx.filter(t => t.cardId === x.cid && t.ym === x.ym);
   let removed = 0;
   for (let i = 0; i < all.length; i++) {
-    const a = all[i]; if (state.paid[`c:${a.cid}:${a.ym}`]) continue;
+    const a = all[i]; if (state.paid[`c:${a.cid}:${a.ym}`] || !state.invoices[`${a.cid}:${a.ym}`]) continue;
     const la = lines(a);
-    if (all.slice(i + 1).some(b => state.invoices[`${b.cid}:${b.ym}`] && sameInvoice(la, lines(b)))) { removeImportedInvoice(a.cid, a.ym); removed++; }
+    const dup = all.slice(i + 1).some(b => state.invoices[`${b.cid}:${b.ym}`] && (b.cid === a.cid ? sameInvoice(la, lines(b)) : sameCardTwice(a.cid, b.cid) && identicalInvoice(a, b, la, lines(b))));
+    if (dup) { removeImportedInvoice(a.cid, a.ym); removed++; }
   }
   return removed;
 }

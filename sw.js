@@ -1,8 +1,10 @@
 // Network-first: sempre tenta a versão mais nova; sem internet, usa o cache.
 // O HTML pede os arquivos com ?v=N: o cache guarda pela URL sem a query e a busca ignora a query (ignoreSearch).
-const CACHE = 'planner-v23';
+const CACHE = 'planner-v24';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'banks.js', 'extras.js', 'lock.js', 'sync.js', 'manifest.webmanifest',
-  'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
+  'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png',
+  // bibliotecas locais: importar extrato/fatura (PDF, Excel) e login com Google funcionam também sem internet
+  'vendor/pdf.min.mjs', 'vendor/pdf.worker.min.mjs', 'vendor/xlsx.full.min.js', 'vendor/firebase-app-compat.js', 'vendor/firebase-auth-compat.js'];
 const bare = url => { const u = new URL(url); u.search = ''; return u.href; };
 
 self.addEventListener('install', e => {
@@ -17,7 +19,7 @@ self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
   e.respondWith(
     fetch(e.request.url, { cache: 'no-cache' }).then(res => { // ignora o cache HTTP: sempre a versão mais nova
-      if (res.ok && !url.searchParams.has('corrida')) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(bare(e.request.url), copy)); }
+      if (res.ok && !url.searchParams.has('corrida')) { const copy = res.clone(); e.waitUntil(caches.open(CACHE).then(c => c.put(bare(e.request.url), copy))); } // espera gravar no cache
       return res;
     }).catch(() => caches.match(bare(e.request.url), { ignoreSearch: true })
       .then(r => r || caches.match(e.request, { ignoreSearch: true }))

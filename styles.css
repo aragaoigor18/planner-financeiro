@@ -269,3 +269,11 @@ svg.i { width: 22px; height: 22px; stroke: currentColor; fill: none; stroke-widt
 .bar { height: 6px; border-radius: 6px; background: #EEEFF2; overflow: hidden; margin-top: 8px; }
 .bar i { display: block; height: 100%; background: var(--orange); }
 .menu-page .avatar { width: 40px; height: 40px; background-color: var(--orange); color: #fff; }
+
+/* Indicador de sincronização (nuvem com ponto) */
+.sync-ind { position: relative; }
+.sync-ind svg { width: 22px; height: 22px; }
+.sync-ind .dot { position: absolute; right: 7px; top: 8px; width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--orange); }
+.sync-ind.ok .dot { background: #1FA463; }
+.sync-ind.wait .dot { background: #FFC83D; }
+.sync-ind.err .dot { background: #D93025; }

@@ -74,14 +74,22 @@ async function fsGet(c, path) {
   if (r.status === 404) return null;
   const j = await r.json();
   if (!r.ok) throw new Error(fsErr(j));
-  return j.fields || {};
+  return { fields: j.fields || {}, updateTime: j.updateTime };
 }
-async function fsSet(c, path, fields) {
-  const r = await fetch(docUrl(c, path), { method: 'PATCH', headers: { Authorization: 'Bearer ' + await fbToken(c), 'Content-Type': 'application/json' }, body: JSON.stringify({ fields }) });
-  if (!r.ok) throw new Error(fsErr(await r.json()));
-}
-const fsErr = j => { const m = j.error && (j.error.status || j.error.message) || 'erro'; return m === 'PERMISSION_DENIED' ? 'Sem permissão no Firestore: confira as regras de segurança.' : m === 'NOT_FOUND' ? 'Banco Firestore não encontrado: crie o banco no projeto.' : 'Firebase: ' + m; };
+const fsErr = j => { const m = j.error && (j.error.status || j.error.message) || 'erro'; return m === 'PERMISSION_DENIED' ? 'Sem permissão no Firestore (versão do app antiga ou regras): feche e abra o app para atualizar.' : m === 'NOT_FOUND' ? 'Banco Firestore não encontrado: crie o banco no projeto.' : 'Firebase: ' + m; };
 const sv = s => ({ stringValue: s }), iv = n => ({ integerValue: String(n) });
+
+// Versão do formato de envio. O servidor (firestore.rules) recusa envio de apps mais antigos que esta,
+// e este app recusa enviar se a nuvem já foi gravada por uma versão mais nova (item 9).
+const APP_BUILD = 24;
+// Fila de saída persistente: cada gravação local soma 1 em planner.syncSeq; c.sentSeq é o que já subiu.
+// "Há alterações para enviar" = syncSeq > sentSeq. Sobrevive a fechar o app, a erro e a sync em andamento.
+const SEQ_KEY = 'planner.syncSeq', FORCE_KEY = 'planner.syncForce';
+const curSeq = () => +localStorage.getItem(SEQ_KEY) || 0;
+const bumpSeq = () => localStorage.setItem(SEQ_KEY, String(curSeq() + 1));
+const isDirty = c => !!c && curSeq() > (c.sentSeq || 0);
+function updCfg(fn) { const c = syncCfg(); if (!c) return null; fn(c); saveSyncCfg(c); return c; } // relê antes de gravar
+(() => { const c = syncCfg(); if (c && 'dirty' in c) { c.sentSeq = curSeq(); if (c.dirty) bumpSeq(); delete c.dirty; saveSyncCfg(c); } })(); // v23 → v24
 
 async function pullRemote(c, onlyIfNewerThan = -1, tries = 4) {
   for (let i = 1; ; i++) {
@@ -90,87 +98,154 @@ async function pullRemote(c, onlyIfNewerThan = -1, tries = 4) {
   }
 }
 async function pullOnce(c, onlyIfNewerThan) {
-  const meta = await fsGet(c, 'sync/meta');
-  if (!meta) return null;
-  const rev = +meta.rev.integerValue, n = +meta.chunks.integerValue;
-  if (rev <= onlyIfNewerThan) return { rev, data: null }; // nada novo: não baixa tudo de novo
+  const doc = await fsGet(c, 'sync/meta');
+  if (!doc) return null;
+  const m = doc.fields, rev = +m.rev.integerValue, n = +m.chunks.integerValue, app = m.app ? +m.app.integerValue : 0;
+  const [at, dev] = (m.at ? m.at.stringValue : '').split('|');
+  const info = { rev, time: doc.updateTime, app, at, device: dev || (m.device ? m.device.stringValue : '') };
+  if (rev <= onlyIfNewerThan) return { ...info, data: null }; // nada novo: não baixa tudo de novo
+  const pre = app ? 'sync/p' : 'sync/part'; // v23 gravava part0..; a partir da v24, p0.. num commit atômico
   const parts = [];
-  for (let i = 0; i < n; i++) { const d = await fsGet(c, 'sync/part' + i); if (!d || +d.rev.integerValue !== rev) throw new Error('Sincronização em andamento no outro aparelho; tentando de novo.'); parts.push(d.data.stringValue); }
-  return { rev, at: meta.at ? meta.at.stringValue : '', data: await decryptState(parts.join(''), c.encKey) };
+  for (let i = 0; i < n; i++) { const d = await fsGet(c, pre + i); if (!d || +d.fields.rev.integerValue !== rev) throw new Error('Sincronização em andamento no outro aparelho; tentando de novo.'); parts.push(d.fields.data.stringValue); }
+  return { ...info, data: await decryptState(parts.join(''), c.encKey) };
 }
-async function pushRemote(c, rev) {
-  const blob = await encryptState(state, c.encKey);
+// Envio atômico (itens 2 e 5): partes + meta num único commit do Firestore, condicionado à versão do meta
+// que este aparelho leu (updateTime). Se outro aparelho gravou no meio, o servidor recusa e a gente
+// baixa, junta e tenta de novo — nada é sobrescrito em silêncio, e um envio interrompido não grava nada.
+async function pushRemote(c, rev, prevTime, keepalive) {
+  const json = JSON.stringify(state), seq = curSeq(); // foto do estado e da fila no mesmo instante
+  const blob = await encryptState(JSON.parse(json), c.encKey);
   const n = Math.max(1, Math.ceil(blob.length / CHUNK));
-  for (let i = 0; i < n; i++) await fsSet(c, 'sync/part' + i, { rev: iv(rev), data: sv(blob.slice(i * CHUNK, (i + 1) * CHUNK)) });
-  await fsSet(c, 'sync/meta', { rev: iv(rev), chunks: iv(n), at: sv(new Date().toISOString()), device: sv(c.device || '') });
+  const base = `projects/${c.projectId}/databases/(default)/documents/users/${c.uid}/sync/`, writes = [];
+  for (let i = 0; i < n; i++) writes.push({ update: { name: base + 'p' + i, fields: { rev: iv(rev), data: sv(blob.slice(i * CHUNK, (i + 1) * CHUNK)) } } });
+  writes.push({ update: { name: base + 'meta', fields: { rev: iv(rev), chunks: iv(n), at: sv(new Date().toISOString() + '|' + (c.device || '')), app: iv(APP_BUILD) } },
+    currentDocument: prevTime ? { updateTime: prevTime } : { exists: false } });
+  const body = JSON.stringify({ writes });
+  const r = await fetch(`https://firestore.googleapis.com/v1/projects/${encodeURIComponent(c.projectId)}/databases/(default)/documents:commit`, {
+    method: 'POST', headers: { Authorization: 'Bearer ' + await fbToken(c), 'Content-Type': 'application/json' }, body, keepalive: !!keepalive && body.length < 60000 });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const st = j.error && j.error.status;
+    if (/FAILED_PRECONDITION|ABORTED|ALREADY_EXISTS|NOT_FOUND/.test(st || '')) throw Object.assign(new Error('Outro aparelho enviou ao mesmo tempo'), { conflict: true });
+    throw new Error(fsErr(j));
+  }
+  const wr = j.writeResults || [];
+  return { time: (wr[wr.length - 1] || {}).updateTime || j.commitTime, seq };
 }
 
 // ---------- Junção (quando os dois aparelhos mudaram) ----------
-// União por id/chave; depois as lápides (state.tomb) dos dois lados tiram o que foi apagado em qualquer um deles.
+// Item a item, vence a versão mais recente (upd nos itens de listas; relógio em state.tomb para as chaves de
+// objetos, o perfil e "ocultar valores"). Apagado só some se a exclusão for mais nova que a última alteração:
+// um item recriado com o mesmo id depois de excluído não é mais morto pela lápide antiga.
 function mergeStates(local, remote) {
-  const out = Object.assign(blank(), remote);
-  for (const k of Object.keys(out)) {
-    if (k === 'tomb') continue;
-    const L = local[k], R = remote[k];
-    if (Array.isArray(R) && Array.isArray(L)) {
-      const byId = new Map(R.map(x => [x && x.id, x]));
-      for (const x of L) byId.set(x && x.id, x); // mesma coisa nos dois: vale a versão deste aparelho
-      out[k] = [...byId.values()];
-    } else if (R && L && typeof R === 'object' && typeof L === 'object' && !Array.isArray(R) && k !== 'profile') {
-      out[k] = Object.assign({}, R, L);
-    } else if (L !== undefined) out[k] = L;
+  local = migrateState(local); remote = migrateState(remote, 1); // dado antigo do outro aparelho: abertura "antiga"
+  const TL = local.tomb || {}, TR = remote.tomb || {}, tomb = { ...TR };
+  for (const [k, v] of Object.entries(TL)) if (!(k in tomb) || Math.abs(v) > Math.abs(tomb[k])) tomb[k] = v;
+  const out = Object.assign(blank(), remote, local);
+  out.v = Math.max(local.v || 0, remote.v || 0);
+  for (const k of TOMB_ARR) {
+    const L = local[k] || [], R = remote[k] || [], rm = new Map(R.map(x => [x && x.id, x])), seen = new Set(), res = [];
+    for (const l of L) { const r = rm.get(l && l.id); seen.add(l && l.id); res.push(r && (r.upd || 0) > (l.upd || 0) ? r : l); }
+    for (const r of R) if (!seen.has(r && r.id)) res.push(r);
+    out[k] = res.filter(x => { const t = tomb[k + '|' + (x && x.id)]; return !(t > 0 && ((x && x.upd) || 0) < t); });
   }
-  const tomb = Object.assign({}, remote.tomb || {});
-  for (const [k, v] of Object.entries(local.tomb || {})) if (!(k in tomb) || Math.abs(v) > Math.abs(tomb[k])) tomb[k] = v;
+  // contas: a abertura (saldo informado/extrato) mais nova vale, mesmo que o outro lado tenha mudado só o apelido
+  const allAcc = [...(local.accounts || []), ...(remote.accounts || [])];
+  out.accounts = out.accounts.map(a => {
+    const best = allAcc.filter(o => o.id === a.id).sort((x, y) => (y.baseAt || 0) - (x.baseAt || 0))[0];
+    return best && (best.baseAt || 0) > (a.baseAt || 0) ? { ...a, base: best.base, baseAt: best.baseAt, balanceDate: best.balanceDate } : a;
+  });
+  const pickKey = (L, R, stampKey, key, o) => {
+    const sl = TL[stampKey] || 0, sr = TR[stampKey] || 0;
+    if (!sl && !sr) { if (key in L) o[key] = L[key]; else if (key in R) o[key] = R[key]; return; }
+    const [W, st, O] = Math.abs(sl) >= Math.abs(sr) ? [L, sl, R] : [R, sr, L];
+    if (key in W) o[key] = W[key];
+    else if (!(st > 0) && key in O) o[key] = O[key];
+  };
+  for (const k of TOMB_OBJ) {
+    const L = local[k] || {}, R = remote[k] || {}, o = {}, keys = new Set([...Object.keys(L), ...Object.keys(R)]);
+    for (const key of keys) pickKey(L, R, k + '|' + key, key, o);
+    out[k] = o;
+  }
+  for (const k of TOMB_TOP) { const o = {}; pickKey(local, remote, 'top|' + k, k, o); if (k in o) out[k] = o[k]; }
   out.tomb = tomb;
-  const dead = {};
-  for (const [k, v] of Object.entries(tomb)) { if (!(v > 0)) continue; const i = k.indexOf('|'); (dead[k.slice(0, i)] ||= new Set()).add(k.slice(i + 1)); }
-  for (const [coll, ids] of Object.entries(dead)) {
-    if (Array.isArray(out[coll])) out[coll] = out[coll].filter(x => !(x && ids.has(x.id)));
-    else if (out[coll] && typeof out[coll] === 'object') { out[coll] = { ...out[coll] }; for (const id of ids) delete out[coll][id]; }
-  }
   return out;
 }
 
 // ---------- Ciclo de sincronização ----------
+// Aplica o que veio da nuvem. Com folha aberta ou app bloqueado, a tela é redesenhada ao fechar/desbloquear (item 4).
+function applyRemoteState(next) {
+  sy.applying = true;
+  try { state = next; localStorage.setItem(STORE, JSON.stringify(state)); } finally { sy.applying = false; }
+  if (typeof dedupeImportedInvoices === 'function' && dedupeImportedInvoices()) save();
+  if (typeof settlePaidAdj === 'function') settlePaidAdj();
+  if (!ui.gate && !lk.locked && !document.querySelector('#sheet-root .sheet')) render(); else ui.renderPending = true;
+}
 async function syncNow(reason = '') {
-  const c = syncCfg(); if (!c || !c.uid || sy.busy) return;
+  const c0 = syncCfg(); if (!c0 || !c0.uid || c0.expired) return;
+  if (sy.busy) { sy.again = true; return; } // não descarta: roda de novo assim que terminar
   if (!navigator.onLine) { sy.status = 'Sem internet: sincroniza quando voltar'; paintSync(); return; }
-  sy.busy = true; sy.err = ''; sy.status = 'Sincronizando…'; paintSync();
+  sy.busy = true; sy.again = false; sy.status = 'Sincronizando…'; paintSync();
   try {
-    const base = c.rev || 0;
-    const remote = await pullRemote(c, base);
-    if (remote && remote.rev > base) {
-      // o outro aparelho mudou algo
-      const next = c.dirty ? mergeStates(state, remote.data) : Object.assign(blank(), remote.data);
-      sy.applying = true; state = next; localStorage.setItem(STORE, JSON.stringify(state)); sy.applying = false; if (typeof dedupeImportedInvoices === 'function' && dedupeImportedInvoices()) { localStorage.setItem(STORE, JSON.stringify(state)); c.dirty = true; }
-      c.rev = remote.rev;
-      if (c.dirty) { await pushRemote(c, c.rev + 1); c.rev += 1; }
-      c.dirty = false; saveSyncCfg(c);
-      if (!lk.locked && !document.querySelector('#sheet-root .sheet')) render();
-    } else if (c.dirty || !remote) {
-      await pushRemote(c, base + 1); c.rev = base + 1; c.dirty = false; saveSyncCfg(c);
+    for (let attempt = 1; ; attempt++) {
+      const c = syncCfg(); if (!c || !c.uid) return;
+      const force = localStorage.getItem(FORCE_KEY) === '1'; // backup restaurado: este aparelho manda
+      const remote = await pullRemote(c, force ? Infinity : (c.rev || 0));
+      if (remote && remote.app > APP_BUILD) throw Object.assign(new Error('A nuvem foi gravada por uma versão mais nova do app. Feche e abra este aparelho para atualizar.'), { stop: true });
+      if (remote && remote.data) {
+        const dirty = isDirty(syncCfg());
+        const incoming = migrateState(remote.data, 1);
+        applyRemoteState(dirty ? mergeStates(state, incoming) : Object.assign(blank(), incoming));
+        updCfg(x => { x.rev = remote.rev; x.metaTime = remote.time; });
+      } else if (remote) updCfg(x => { x.metaTime = remote.time; });
+      const needPush = force || !remote || !remote.app || isDirty(syncCfg());
+      if (needPush) {
+        const rev = (remote ? remote.rev : 0) + 1;
+        try {
+          const r = await pushRemote(syncCfg(), rev, remote ? remote.time : null, reason === 'hide');
+          updCfg(x => { x.rev = rev; x.metaTime = r.time; x.sentSeq = Math.max(x.sentSeq || 0, r.seq); x.lastPushAt = new Date().toISOString(); });
+          if (force) localStorage.removeItem(FORCE_KEY);
+        } catch (e) { if (e.conflict && attempt < 5) continue; throw e; }
+      }
+      break;
     }
-    c.lastOk = new Date().toISOString(); saveSyncCfg(c);
-    sy.status = '';
+    updCfg(x => { x.lastOk = new Date().toISOString(); x.lastErr = ''; });
+    sy.status = ''; sy.err = ''; sy.fails = 0;
   } catch (e) {
     console.error(e); sy.err = e.message || String(e);
-    if (/em andamento/.test(sy.err)) setTimeout(() => syncNow('retry'), 5000);
-  } finally { sy.busy = false; paintSync(); }
+    updCfg(x => { x.lastErr = sy.err; x.lastErrAt = new Date().toISOString(); });
+    if (!e.stop) { sy.fails = (sy.fails || 0) + 1; clearTimeout(sy.retry); sy.retry = setTimeout(() => syncNow('retry'), Math.min(300000, 5000 * 3 ** (sy.fails - 1))); } // 5 s, 15 s, 45 s… até 5 min
+  } finally {
+    sy.busy = false; paintSync();
+    if (sy.again || (!sy.err && isDirty(syncCfg()))) scheduleSync(600);
+  }
 }
-function scheduleSync(ms = 2500) { clearTimeout(sy.timer); sy.timer = setTimeout(syncNow, ms); }
+function scheduleSync(ms = 1500) { clearTimeout(sy.timer); sy.timer = setTimeout(syncNow, ms); }
+// Fechando/escondendo o app: manda direto (sem baixar antes), com keepalive, contra o meta já conhecido.
+// Se o outro aparelho tiver enviado nesse meio-tempo, o servidor recusa e a alteração sobe na próxima abertura.
+async function flushOnHide() {
+  const c = syncCfg();
+  if (!c || !c.uid || c.expired || !isDirty(c) || sy.busy || !navigator.onLine) return;
+  if (!c.metaTime) return syncNow('hide');
+  sy.busy = true; clearTimeout(sy.timer);
+  try {
+    const r = await pushRemote(c, (c.rev || 0) + 1, c.metaTime, true);
+    updCfg(x => { x.rev = (c.rev || 0) + 1; x.metaTime = r.time; x.sentSeq = Math.max(x.sentSeq || 0, r.seq); x.lastOk = x.lastPushAt = new Date().toISOString(); x.lastErr = ''; });
+  } catch (e) { console.warn('envio ao fechar', e); }
+  finally { sy.busy = false; paintSync(); }
+}
 
-// toda gravação local marca "alterado" e agenda o envio
+// toda gravação local entra na fila e agenda o envio
 const _save = save;
 save = function () {
   _save();
   if (sy.applying) return;
   const c = syncCfg(); if (!c || !c.uid) return;
-  c.dirty = true; saveSyncCfg(c); scheduleSync();
+  bumpSeq(); scheduleSync(); paintSync();
 };
-document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleSync(300); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) flushOnHide(); else scheduleSync(300); });
+window.addEventListener('pagehide', flushOnHide);
 window.addEventListener('online', () => scheduleSync(300));
-window.addEventListener('pagehide', () => { const c = syncCfg(); if (c && c.dirty) syncNow(); });
 setInterval(() => { if (!document.hidden) syncNow('poll'); }, 60000);
 document.addEventListener('DOMContentLoaded', () => scheduleSync(800));
 
@@ -185,12 +260,83 @@ function syncSection() {
   if (!c || !c.uid) return card(`${linkRow('cloud', 'Entrar na conta', '', 'sync-setup')}
     <p class="small" style="line-height:1.5;margin:8px 0 0">Com e-mail ou conta Google. Seus dados ficam salvos e criptografados na nuvem e aparecem no Mac e no iPhone.</p>`);
   if (c.expired) return card(`${linkRow('cloud', '<span class="neg">Sessão expirada</span>', 'Entrar de novo', 'sync-relogin')}<p class="small" style="margin:8px 0 0">Seus dados continuam aqui. Entre de novo para voltar a sincronizar.</p>`);
-  const line = sy.err ? `<span class="neg">${esc(sy.err)}</span>` : sy.status ? esc(sy.status) : (c.dirty ? 'Alterações aguardando envio' : 'Sincronizado ' + ago(c.lastOk));
+  const line = sy.err ? `<span class="neg">${esc(sy.err)}</span>` : sy.status ? esc(sy.status) : (isDirty(c) ? 'Alterações aguardando envio' : 'Sincronizado ' + ago(c.lastOk));
   return card(`<div class="row"><span style="color:var(--orange)">${ic('cloud')}</span><span class="grow"><div class="strong">Sincronização ativada</div><div class="small" id="sync-line">${line}</div></span></div>
     <div class="small" style="margin-top:6px">${esc(c.email)}</div>
-    <div class="btns"><button class="btn primary" data-action="sync-now">Sincronizar agora</button></div>`);
+    <div class="btns"><button class="btn outline" data-action="sync-diag">Diagnóstico</button><button class="btn primary" data-action="sync-now">Sincronizar agora</button></div>`);
 }
-function paintSync() { const slot = $('#sync-slot'); if (slot) slot.innerHTML = syncSection(); }
+function paintSync() { const slot = $('#sync-slot'); if (slot) slot.innerHTML = syncSection(); paintInd(); }
+// Indicador global (item 7): nuvem com ponto verde (sincronizado), amarelo (enviando/aguardando) ou vermelho (erro)
+function syncState() {
+  const c = syncCfg();
+  if (!c || !c.uid) return null;
+  if (c.expired) return ['err', 'Sessão expirada: entre de novo'];
+  if (sy.err) return ['err', 'Erro: ' + sy.err];
+  if (sy.busy) return ['wait', 'Sincronizando…'];
+  if (!navigator.onLine) return ['wait', 'Sem internet: alterações guardadas aqui'];
+  if (isDirty(c)) return ['wait', 'Alterações aguardando envio'];
+  return ['ok', 'Sincronizado ' + ago(c.lastOk)];
+}
+function paintInd() {
+  const el = $('#sync-ind'); if (!el) return;
+  const s = syncState();
+  el.innerHTML = s ? `<button class="icon-btn sync-ind ${s[0]}" data-action="sync-diag" aria-label="${esc(s[1])}" title="${esc(s[1])}">${ic('cloud')}<i class="dot"></i></button>` : '';
+}
+window.addEventListener('offline', paintInd);
+
+// Diagnóstico (item 8): tudo o que é preciso para comparar Mac × iPhone em segundos
+const canon = x => Array.isArray(x) ? '[' + x.map(canon).join(',') + ']' : x && typeof x === 'object' ? '{' + Object.keys(x).sort().map(k => JSON.stringify(k) + ':' + canon(x[k])).join(',') + '}' : JSON.stringify(x);
+async function dataPrint() { // "impressão digital" dos dados: igual nos dois aparelhos = dados idênticos
+  const o = {};
+  for (const k of Object.keys(state).sort()) {
+    if (k === 'tomb' || k === 'hidden') continue;
+    let v = state[k];
+    if (Array.isArray(v)) v = v.map(x => { const { upd, dev, ...rest } = x || {}; return rest; }).sort((a, b) => String(a.id).localeCompare(String(b.id)));
+    o[k] = v;
+  }
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', te.encode(canon(o))));
+  return toHex(h.slice(0, 4)).toUpperCase();
+}
+function diagRows(c, remote, print) {
+  const dt = iso => iso ? `${ago(iso)} (${new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'medium' })})` : '—';
+  const rows = [
+    ['Versão do app', APP_VERSION + ' · formato ' + APP_BUILD],
+    ['Este aparelho', `${c.device || deviceName()} · ${DEVICE_ID}`],
+    ['Login', c.via === 'google' ? 'Google' : c.via === 'email' ? 'E-mail' : 'E-mail (conta antiga)'],
+    ['Conta (código)', (c.uid || '').slice(0, 6)],
+    ['Rev neste aparelho', String(c.rev || 0)],
+    ['Rev na nuvem', remote === undefined ? 'consultando…' : remote === null ? 'sem dados na nuvem' : remote.err ? 'erro: ' + remote.err : `${remote.rev}${remote.device ? ' · enviado pelo ' + remote.device : ''}${remote.at ? ' ' + ago(remote.at) : ''}${remote.app ? '' : ' · formato antigo (v23)'}`],
+    ['Alterações pendentes', isDirty(c) ? `Sim (${curSeq() - (c.sentSeq || 0)})` : 'Não'],
+    ['Último sucesso', dt(c.lastOk)],
+    ['Último erro', c.lastErr ? `${c.lastErr} · ${dt(c.lastErrAt)}` : 'nenhum'],
+    ['Impressão digital dos dados', print || '…'],
+    ['Lançamentos', String(state.entries.length)],
+    ['Contas fixas', String(state.recurring.length)],
+    ['Movimentos de conta', String(state.tx.length)],
+    ['Compras de cartão importadas', String(state.cardTx.length)],
+    ...(hasAccounts() ? state.accounts.map(a => ['Saldo · ' + a.name, money(accBal(a))]) : [['Saldo', money(profBal())]]),
+    ['Saldo total', money(totalBalance())],
+  ];
+  return rows;
+}
+function paintDiag(c, remote, print) {
+  const box = $('#diag-box'); if (!box) return;
+  const rows = diagRows(c, remote, print);
+  box.innerHTML = rows.map(([k, v]) => `<div class="row" style="padding:7px 0;border-bottom:1px solid var(--line,#eee);align-items:flex-start"><span class="grow small">${esc(k)}</span><span class="strong" style="text-align:right;max-width:60%;word-break:break-word">${esc(v)}</span></div>`).join('');
+  box.dataset.txt = rows.map(([k, v]) => `${k}: ${v}`).join('\n');
+}
+async function sheetDiag() {
+  const c = syncCfg();
+  if (!c || !c.uid) return toast('Entre na conta para sincronizar');
+  openSheet(`${sheetHead('Diagnóstico da sincronização')}
+    <p class="small" style="line-height:1.5;margin:0 2px 8px">Abra esta tela no Mac e no iPhone: com <b>Rev</b>, <b>Impressão digital</b> e <b>saldos</b> iguais, os dois aparelhos estão com exatamente os mesmos dados.</p>
+    <div id="diag-box"></div>
+    <div class="btns"><button class="btn outline" data-action="sync-copy">Copiar</button><button class="btn primary" data-action="sync-now">Sincronizar agora</button></div>`);
+  paintDiag(c, undefined, null);
+  const print = await dataPrint(); paintDiag(syncCfg() || c, undefined, print);
+  let remote; try { remote = await pullRemote(c, Infinity); } catch (e) { remote = { err: e.message }; }
+  paintDiag(syncCfg() || c, remote, print);
+}
 // Projeto Firebase do app. Esta configuração é pública por natureza (identifica o projeto);
 // a proteção vem das regras (cada conta só acessa a própria pasta) e da criptografia com a sua senha.
 const DEFAULT_FB = { apiKey: 'AIzaSyBrtyaYUwxQO3R68x7bwpu7ljJ91zPaDpI', projectId: 'planner-sync-f5219' };
@@ -199,7 +345,9 @@ document.addEventListener('click', e => {
   e.stopImmediatePropagation();
   const act = a.dataset.action;
   if (act === 'sync-setup' || act === 'sync-relogin') { if (act === 'sync-relogin') { const c = syncCfg(); if (c) { c.uid = null; saveSyncCfg(c); } } showLogin(() => { render(); }); }
-  else if (act === 'sync-now') syncNow('manual');
+  else if (act === 'sync-now') { if ($('#diag-box')) syncNow('manual').then(() => $('#diag-box') && sheetDiag()); else syncNow('manual'); }
+  else if (act === 'sync-diag') sheetDiag();
+  else if (act === 'sync-copy') { const t = ($('#diag-box') || {}).dataset?.txt || ''; navigator.clipboard && navigator.clipboard.writeText(t).then(() => toast('Diagnóstico copiado'), () => toast('Não deu para copiar')); }
   else if (act === 'sync-off' && confirm('Desligar a sincronização neste aparelho? Os dados continuam aqui e na nuvem.')) { saveSyncCfg(null); render(); toast('Sincronização desligada'); }
 }, true);
 
@@ -207,7 +355,9 @@ document.addEventListener('click', e => {
 const _render2 = render;
 render = function () {
   if (ui.gate) return; // tela de login/criação de PIN aberta
+  ui.renderPending = false;
   _render2();
+  paintInd();
   const sec = $('#sec-slot');
   if (sec && !$('#sync-slot')) {
     sec.insertAdjacentHTML('afterend', '<div class="section-title">Conta e sincronização</div><div id="sync-slot"></div>');
@@ -277,11 +427,11 @@ async function connectAccount(c) {
   if (remote) {
     const hasLocal = state.entries.length || state.cards.length || state.accounts.length || state.tx.length || state.recurring.length;
     sy.applying = true;
-    state = hasLocal ? mergeStates(state, remote.data) : Object.assign(blank(), remote.data);
+    state = hasLocal ? mergeStates(state, remote.data) : migrateState(Object.assign(blank(), remote.data), 1);
     localStorage.setItem(STORE, JSON.stringify(state)); sy.applying = false;
-    c.rev = remote.rev; c.dirty = !!hasLocal;
-  } else c.dirty = true;
-  saveSyncCfg(c);
+    c.rev = remote.rev; c.metaTime = remote.time; c.sentSeq = curSeq(); saveSyncCfg(c);
+    if (hasLocal || !remote.app) bumpSeq(); // junta o que já havia aqui / converte a nuvem para o formato novo
+  } else { c.sentSeq = curSeq(); saveSyncCfg(c); bumpSeq(); }
   await syncNow('login');
   if (sy.err) throw new Error(sy.err);
   return remote;
@@ -302,7 +452,7 @@ async function loginEmail(email, pass, create) {
       throw err;
     }
   }
-  return connectAccount({ ...fb, email, encKey, uid: a.uid, idToken: a.idToken, refresh: a.refresh, exp: a.exp, rev: 0, dirty: false, device: deviceName(), via: 'email' });
+  return connectAccount({ ...fb, email, encKey, uid: a.uid, idToken: a.idToken, refresh: a.refresh, exp: a.exp, rev: 0, device: deviceName(), via: 'email' });
 }
 function loadScript(src) {
   return new Promise((ok, err) => { if (document.querySelector(`script[src="${src}"]`)) return ok(); const s = document.createElement('script'); s.src = src; const f = src.split('/').pop(); if (FB_SRI[f]) s.integrity = FB_SRI[f]; s.onload = ok; s.onerror = () => err(new Error('Sem internet para carregar o login do Google.')); document.head.appendChild(s); });
@@ -332,7 +482,7 @@ async function googleUser(u) {
 }
 async function loginGooglePass(pass) {
   const g = lg.g, { encKey } = await deriveSecrets(g.email, pass);
-  return connectAccount({ ...DEFAULT_FB, email: g.email, encKey, uid: g.uid, idToken: g.idToken, refresh: g.refresh, exp: g.exp, rev: 0, dirty: false, device: deviceName(), via: 'google' });
+  return connectAccount({ ...DEFAULT_FB, email: g.email, encKey, uid: g.uid, idToken: g.idToken, refresh: g.refresh, exp: g.exp, rev: 0, device: deviceName(), via: 'google' });
 }
 const authErr = e => {
   const c = e.code || e.message || '';
@@ -372,12 +522,31 @@ document.addEventListener('DOMContentLoaded', async () => {
 // ================= Backup em arquivo (criptografado) =================
 // O arquivo vai criptografado com a mesma chave da sincronização (PBKDF2 da senha do planner + e-mail):
 // para abrir, basta a senha do planner. Backups antigos (JSON aberto) continuam podendo ser restaurados.
+// Sem conta conectada (item 13): pede uma senha só para este arquivo, na hora, e criptografa com ela.
+const LOCAL_BACKUP = 'backup-local';
 async function exportBackup() {
   const c = syncCfg();
-  if (!c || !c.encKey || !c.email) return alert('Entre na sua conta para gerar o backup criptografado.');
-  const data = await encryptState(state, c.encKey);
-  download(`planner-backup-${todayStr()}.planner.json`, JSON.stringify({ format: 'planner-backup', v: 1, email: c.email, at: new Date().toISOString(), data }), 'application/json');
+  let email, key;
+  if (c && c.encKey && c.email) { email = c.email; key = c.encKey; }
+  else {
+    const pass = await askNewBackupPass(); if (!pass) return;
+    toast('Criptografando…');
+    email = LOCAL_BACKUP; key = (await deriveSecrets(LOCAL_BACKUP, pass)).encKey;
+  }
+  const data = await encryptState(state, key);
+  download(`planner-backup-${todayStr()}.planner.json`, JSON.stringify({ format: 'planner-backup', v: 1, email, at: new Date().toISOString(), data }), 'application/json');
   toast('Backup criptografado gerado');
+}
+function askNewBackupPass() {
+  return new Promise(ok => {
+    openSheet(`${sheetHead('Senha do backup')}<form data-backuppass="1">
+      <p class="small" style="line-height:1.5;margin:0 2px 12px">Você não está conectado a uma conta, então o backup vai protegido por uma senha <b>só deste arquivo</b>. Anote: sem ela o backup não abre.</p>
+      ${field('Senha (mínimo 8 caracteres)', '<input name="pass" type="password" minlength="8" autocomplete="new-password" required>')}
+      ${field('Repita a senha', '<input name="pass2" type="password" minlength="8" autocomplete="new-password" required>')}
+      <div class="btns"><button class="btn primary">Gerar backup</button></div></form>`);
+    const f = $('#sheet-root form');
+    f.addEventListener('submit', e => { e.preventDefault(); e.stopImmediatePropagation(); const d = Object.fromEntries(new FormData(f)); if (d.pass !== d.pass2) return alert('As duas senhas não são iguais.'); closeSheet(); ok(d.pass); }, true);
+  });
 }
 // Validação de schema: só entram campos conhecidos, com os tipos certos (backup corrompido ou adulterado é recusado)
 const isObj = x => x && typeof x === 'object' && !Array.isArray(x);
@@ -393,24 +562,26 @@ function validateBackup(d) {
   arr('cards', (x, w) => { num(x, 'closingDay', w); num(x, 'dueDay', w); num(x, 'limit', w, 1); });
   arr('recurring', (x, w) => { num(x, 'amount', w); num(x, 'day', w); if (x.start != null && !isYm(x.start)) bad(w + '.start'); if (x.end != null && !isYm(x.end)) bad(w + '.end'); });
   arr('entries', (x, w) => { num(x, 'amount', w); date(x, 'date', w); });
-  arr('accounts', (x, w) => num(x, 'balance', w, 1));
+  arr('accounts', (x, w) => { num(x, 'balance', w, 1); num(x, 'base', w, 1); num(x, 'baseAt', w, 1); });
   arr('tx', (x, w) => { num(x, 'amount', w); date(x, 'date', w); });
   arr('cardTx', (x, w) => { num(x, 'amount', w); date(x, 'date', w); if (!isYm(x.ym)) bad(w + '.ym'); });
   for (const k of ['paid', 'paidAdj', 'overrides', 'invoices', 'skipInv', 'rideWho', 'rideCfg', 'catMemory', 'tomb']) if (d[k] != null) { if (!isObj(d[k])) bad(k); out[k] = d[k]; }
   for (const v of Object.values(out.overrides)) if (!finite(v)) bad('overrides');
   if (d.profile != null) {
     if (!isObj(d.profile)) bad('profile');
-    out.profile = { name: String(d.profile.name || ''), fullName: String(d.profile.fullName || ''), balance: finite(d.profile.balance) ? d.profile.balance : 0 };
+    out.profile = { name: String(d.profile.name || ''), fullName: String(d.profile.fullName || '') };
+    for (const f of ['balance', 'base', 'baseAt']) if (finite(d.profile[f])) out.profile[f] = d.profile[f];
     if (d.profile.photo) { if (!PHOTO_RE.test(d.profile.photo)) bad('profile.photo'); out.profile.photo = d.profile.photo; }
   }
   out.hidden = !!d.hidden;
-  return out;
+  out.v = finite(d.v) ? d.v : 2; if (out.v < 3) delete out.profile.base;
+  return migrateState(out);
 }
 function askBackupPass(email) {
   return new Promise(ok => {
     openSheet(`${sheetHead('Senha do planner')}<form data-backuppass="1">
-      <p class="small" style="line-height:1.5;margin:0 2px 12px">Este backup foi criptografado pela conta <b>${esc(email)}</b>. Digite a senha do planner dessa conta.</p>
-      ${field('Senha do planner', '<input name="pass" type="password" minlength="8" autocomplete="current-password" required>')}
+      <p class="small" style="line-height:1.5;margin:0 2px 12px">${email === LOCAL_BACKUP ? 'Este backup foi gerado sem conta conectada. Digite a senha que você criou ao gerá-lo.' : `Este backup foi criptografado pela conta <b>${esc(email)}</b>. Digite a senha do planner dessa conta.`}</p>
+      ${field(email === LOCAL_BACKUP ? 'Senha do backup' : 'Senha do planner', '<input name="pass" type="password" minlength="8" autocomplete="current-password" required>')}
       <div class="btns"><button class="btn primary">Abrir backup</button></div></form>`);
     const f = $('#sheet-root form');
     f.addEventListener('submit', e => { e.preventDefault(); e.stopImmediatePropagation(); ok(new FormData(f).get('pass')); }, true);
@@ -431,7 +602,7 @@ function importBackup() {
       const next = validateBackup(data);
       closeSheet();
       if (!confirm(`Substituir os dados deste aparelho pelo backup? (${next.entries.length} lançamentos, ${next.cards.length} cartões, ${next.tx.length} movimentos de conta)`)) return;
-      replaceState(next); render(); toast('Backup restaurado');
+      replaceState(next); if (syncCfg()) { localStorage.setItem(FORCE_KEY, '1'); bumpSeq(); scheduleSync(300); } render(); toast('Backup restaurado');
     } catch (e) { closeSheet(); alert('Não deu para restaurar: ' + (/diferente/.test(e.message) ? 'senha do planner errada.' : e.message || 'arquivo de backup inválido.')); }
   };
   inp.click();
@@ -443,7 +614,7 @@ document.addEventListener('click', async e => {
   e.stopImmediatePropagation();
   if (!confirm('Sair da conta neste aparelho? Seus dados continuam salvos na nuvem e voltam quando você entrar de novo.')) return;
   const c = syncCfg();
-  if (c && c.dirty) { await syncNow('logout'); if ((syncCfg() || {}).dirty && !confirm('Algumas alterações ainda não foram enviadas (sem internet?). Sair mesmo assim e perdê-las?')) return; }
-  localStorage.removeItem(STORE); saveSyncCfg(null); saveLockCfg(null);
+  if (isDirty(c)) { await syncNow('logout'); if (isDirty(syncCfg()) && !confirm('Algumas alterações ainda não foram enviadas (sem internet?). Sair mesmo assim e perdê-las?')) return; }
+  localStorage.removeItem(STORE); localStorage.removeItem(SEQ_KEY); localStorage.removeItem(FORCE_KEY); saveSyncCfg(null); saveLockCfg(null);
   location.reload();
 }, true);
