@@ -130,6 +130,9 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .row .grow { flex: 1; min-width: 0; }
 .link-row { display: flex; align-items: center; padding: var(--sp-3) 0; min-height: var(--touch); gap: var(--sp-3); width: 100%; text-align: left; font-size: var(--fs-body); }
 .link-row + .link-row { border-top: 1px solid var(--c-line); }
+.link-row .grow { flex: 1; min-width: 0; }
+.link-row .lr-ic { color: var(--c-brand); display: grid; }
+.link-row .lr-v { font-weight: var(--fw-semibold); color: var(--c-text); white-space: nowrap; max-width: 45%; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .link-row:active, .item:active { background: var(--st-press); }
 .chev { color: var(--c-text-3); width: 18px; height: 18px; }
 .section-title { font-size: var(--fs-body); font-weight: var(--fw-bold); margin: var(--sp-6) 0 var(--sp-1); display: flex; align-items: baseline; gap: var(--sp-2); }
@@ -366,6 +369,14 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .alert-strip.warn { background: var(--c-warn-soft); color: var(--c-text); }
 .alert-strip.warn svg.i { color: var(--c-warn); }
 .rides-page .alert-strip { margin-top: 0; margin-bottom: var(--sp-3); }
+
+/* Perfil */
+.icon-btn.on-brand { color: var(--c-on-brand); }
+.icon-btn.on-brand:active { background: var(--st-press-on-brand); }
+.note-flush { margin-top: 0; }
+.danger-zone .lr-ic { color: var(--c-danger); }
+.app-version { text-align: center; font-size: var(--fs-caption); color: var(--c-text-2); margin: var(--sp-4) 0 0; }
+.profile-page > .cols > div:first-child > .section-title:first-child { margin-top: var(--sp-4); }
 
 /* ---------- Mac ---------- */
 @media (min-width: 900px) {

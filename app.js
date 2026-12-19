@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '31 · design: corridas';
+const APP_VERSION = '32 · design: perfil';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -322,7 +322,7 @@ function itemRow(ev, opts = {}) {
   </button>`;
 }
 const card = (inner, cls = '') => `<section class="card ${cls}">${inner}</section>`;
-const linkRow = (icon, label, value, action, extra = '') => `<button class="link-row" data-action="${action}" ${extra}>${icon ? `<span style="color:var(--orange)">${ic(icon)}</span>` : ''}<span class="grow" style="flex:1">${label}</span>${value ? `<span class="strong">${value}</span>` : ''}${ic('right', 'chev')}</button>`;
+const linkRow = (icon, label, value, action, extra = '') => `<button class="link-row" data-action="${action}" ${extra}>${icon ? `<span class="lr-ic">${ic(icon)}</span>` : ''}<span class="grow">${label}</span>${value !== '' && value != null ? `<span class="lr-v">${value}</span>` : ''}${ic('right', 'chev')}</button>`;
 // Remove um lançamento devolvendo ao saldo o que ele tinha tirado
 function forgetEntry(id) {
   const e = state.entries.find(x => x.id === id), key = 'e:' + id;
@@ -615,7 +615,7 @@ function bindCardStrip() {
 function viewProfile() {
   const sc = typeof syncCfg === 'function' && syncCfg();
   return `<div class="profile-top"><div class="wrap">
-    <div class="row"><button class="icon-btn" data-tab="home" aria-label="Voltar" style="color:#fff">${ic('left')}</button><span class="grow"></span></div>
+    <div class="row"><button class="icon-btn on-brand" data-tab="home" aria-label="Voltar">${ic('left')}</button><span class="grow"></span></div>
     <div class="profile-id">
       <button class="avatar-btn big" data-action="photo" aria-label="Alterar foto">${avatarHtml('xl')}<span class="cam">${ic('camera')}</span></button>
       <div class="profile-name">${esc(state.profile.name || 'Seu nome')}</div>
@@ -623,7 +623,8 @@ function viewProfile() {
       <div class="profile-acts"><button data-action="photo">${state.profile.photo ? 'Trocar foto' : 'Colocar foto'}</button><button data-action="edit-name">Mudar nome</button>${state.profile.photo ? '<button data-action="photo-del">Remover foto</button>' : ''}</div>
     </div>
   </div></div>
-  <div class="wrap"><div class="cols"><div>
+  <div class="wrap profile-page"><div class="cols"><div>
+    <div class="section-title">Meus dados</div>
     ${card(`
       ${linkRow('user', 'Meu nome', esc(state.profile.name || '—'), 'edit-name')}
       ${linkRow('user', 'Nome completo', esc(state.profile.fullName || '—'), 'edit-fullname')}
@@ -631,29 +632,33 @@ function viewProfile() {
       ${linkRow('card', 'Meus cartões', state.cards.length, 'go-cards')}
       ${linkRow('repeat', 'Contas e receitas fixas', state.recurring.length, 'go-pay')}
     `)}
+    <div class="section-title">Contas bancárias</div>
+    ${card(`${state.accounts.map(accountTile).join('') || emptyState('bank', 'Nenhuma conta cadastrada', 'Cadastre suas contas para ver o saldo de cada banco e importar o extrato.')}
+      <div class="btns"><button class="btn outline" data-action="new-acc">+ Adicionar conta</button><button class="btn primary" data-action="import">Importar extrato</button></div>`)}
     <div class="section-title">Segurança</div>
     <div id="sec-slot"></div>
-    <div class="section-title">Contas bancárias</div>
-    ${card(`${state.accounts.map(accountTile).join('') || '<div class="empty">Nenhuma conta cadastrada.</div>'}
-      <div class="btns"><button class="btn outline" data-action="new-acc">+ Adicionar conta</button><button class="btn primary" data-action="import">Importar extrato</button></div>`)}
-    <div class="section-title">Lembretes</div>
-    ${card(`
-      ${linkRow('calendar', 'Enviar vencimentos para o Calendário', '', 'ics')}
-      <p class="small" style="line-height:1.5;margin:8px 0 0">Gera um arquivo com os próximos 12 meses de contas e faturas, com alerta 2 dias antes e no dia. Abra no iPhone/Mac para adicionar ao app Calendário — é assim que você recebe notificações, de graça.</p>
-    `)}
   </div><div>
-    <div class="section-title" style="margin-top:14px">Seus dados</div>
+    <div class="section-title">Backup</div>
     ${card(`
       ${linkRow('download', 'Fazer backup criptografado (exportar)', '', 'export')}
       ${linkRow('upload', 'Restaurar backup (importar)', '', 'restore-backup')}
-      ${linkRow('sparkle', 'Carregar dados de exemplo', '', 'demo')}
-      ${linkRow('trash', '<span class="neg">Apagar tudo</span>', '', 'wipe')}
-      <p class="small" style="line-height:1.5;margin:8px 0 0">Com a sua conta conectada, tudo é salvo sozinho e criptografado na nuvem. O backup em arquivo é uma cópia extra, criptografada: para abri-lo é preciso a senha do planner.</p>
+      <p class="note">Com a sua conta conectada, tudo é salvo sozinho e criptografado na nuvem. O backup em arquivo é uma cópia extra, criptografada: para abri-lo é preciso a senha do planner.</p>
+    `)}
+    <div class="section-title">Lembretes</div>
+    ${card(`
+      ${linkRow('calendar', 'Enviar vencimentos para o Calendário', '', 'ics')}
+      <p class="note">Gera um arquivo com os próximos 12 meses de contas e faturas, com alerta 2 dias antes e no dia. Abra no iPhone ou no Mac para adicionar ao app Calendário: é assim que você recebe notificações, de graça.</p>
     `)}
     <div class="section-title">Instalar como app</div>
-    ${card(`<p class="small" style="line-height:1.6;margin:0"><b>iPhone:</b> abra no Safari → botão Compartilhar → <b>Adicionar à Tela de Início</b>.<br><b>Mac:</b> no Safari → menu Arquivo → <b>Adicionar ao Dock</b>.</p>`)}
-    ${sc && sc.uid ? card(linkRow('close', '<span class="neg">Sair da conta</span>', '', 'logout')) : ''}
-    <p class="small" style="text-align:center;margin-top:16px">Versão ${APP_VERSION}</p>
+    ${card(`<p class="note note-flush"><b>iPhone:</b> abra no Safari → botão Compartilhar → <b>Adicionar à Tela de Início</b>.<br><b>Mac:</b> no Safari → menu Arquivo → <b>Adicionar ao Dock</b>.</p>`)}
+    <div class="section-title is-late">Cuidado</div>
+    ${card(`
+      ${linkRow('sparkle', 'Carregar dados de exemplo', '', 'demo')}
+      ${linkRow('trash', '<span class="neg">Apagar tudo</span>', '', 'wipe')}
+      ${sc && sc.uid ? linkRow('close', '<span class="neg">Sair da conta</span>', '', 'logout') : ''}
+      <p class="note">Dados de exemplo e Apagar tudo substituem o que está neste aparelho. Faça um backup antes.</p>
+    `, 'danger-zone')}
+    <p class="app-version">Versão ${APP_VERSION}</p>
   </div></div></div>`;
 }
 
