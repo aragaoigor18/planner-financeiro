@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '36 · design: login e PIN';
+const APP_VERSION = '37 · correções: tokens e escala';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -730,7 +730,7 @@ function formCard(c = {}) {
     ${field('Nome do cartão', `<input name="name" required placeholder="Ex.: Platinum, Nubank" value="${esc(c.name || '')}">`)}
     <div class="fields2">
       ${field('Final (opcional)', `<input name="last4" inputmode="numeric" maxlength="4" placeholder="6156" value="${esc(c.last4 || '')}">`)}
-      ${field('Limite', `<input name="limit" inputmode="decimal" placeholder="0,00" value="${fmtInput(c.limit)}">`)}
+      ${field('Limite', `<input name="limit" inputmode="decimal" placeholder="0,00" value="${fmtInput(c.limit)}">`, 'money')}
     </div>
     <div class="fields2">
       ${field('Dia de fechamento', `<input name="closingDay" type="number" min="1" max="31" required value="${c.closingDay || ''}" placeholder="30">`)}
@@ -750,7 +750,7 @@ function sheetEvent(ev) {
       <div class="sum-value ${inc ? 'pos' : ''}">${money(ev.amount)}</div>
       <div class="row mt-2"><span class="grow small">${dayLabel(ev.date)}</span><span class="badge ${cls}">${st}</span></div>`)}
     ${r ? `<form data-form="override"><input type="hidden" name="key" value="${ev.key}">
-      ${field(`Valor só em ${monthLabel(ymOf(ev.date))} (ex.: conta de luz variou)`, `<input name="amount" inputmode="decimal" value="${fmtInput(ev.amount)}">`)}
+      ${field(`Valor só em ${monthLabel(ymOf(ev.date))} (ex.: conta de luz variou)`, `<input name="amount" inputmode="decimal" value="${fmtInput(ev.amount)}">`, 'money')}
       <button class="btn outline block">Atualizar valor deste mês</button></form>` : ''}
     <div class="btns">
       ${ev.type === 'card' ? `<button class="btn outline" data-action="open-card-id" data-id="${ev.ref}" data-ym="${ev.ym}">Ver fatura / mudar mês</button>` : ''}

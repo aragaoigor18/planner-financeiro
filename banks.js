@@ -347,7 +347,8 @@ function adjustBalance(delta, accountId) { (state.paidAdj ||= {})['x:' + uid()] 
 // Novo saldo informado (à mão ou pelo extrato): vira a abertura, e os ajustes anteriores deixam de contar
 function setAnchor(target, amount, date) { target.base = round2(amount); target.baseAt = Date.now(); if (date) target.balanceDate = date; }
 const accName = id => { const a = state.accounts.find(x => x.id === id); return a ? a.name : ''; };
-const bankDot = (bank, size = 10) => `<i style="display:inline-block;width:${size}px;height:${size}px;border-radius:50%;background:${(BANKS[bank] || BANKS.outro).color};flex:none"></i>`;
+// cor do banco é dado (fica no style); tamanho e formato vêm da classe
+const bankDot = (bank, size = 10) => `<i class="bank-dot${size > 10 ? ' lg' : size < 10 ? ' sm' : ''}" style="background:${(BANKS[bank] || BANKS.outro).color}"></i>`;
 function accountTile(a) {
   return `<button class="item" data-action="edit-acc" data-id="${a.id}">
     <div class="ic" style="background:${(BANKS[a.bank] || BANKS.outro).color}1A;color:${(BANKS[a.bank] || BANKS.outro).color}">${ic('bank')}</div>
