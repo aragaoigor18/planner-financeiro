@@ -304,6 +304,38 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .kv .grow { flex: 1; color: var(--c-text-2); font-size: var(--fs-caption); }
 .kv b { font-variant-numeric: tabular-nums; }
 
+/* ---------- Componentes compartilhados (v28) ---------- */
+.card-title { font-size: var(--fs-callout); font-weight: var(--fw-semibold); color: var(--c-text); margin-bottom: var(--sp-1); }
+.sum-lbl { font-size: var(--fs-callout); color: var(--c-text-2); font-weight: var(--fw-medium); }
+.sum-value { font-size: 28px; font-weight: var(--fw-bold); letter-spacing: -.4px; line-height: var(--lh-tight); font-variant-numeric: tabular-nums; margin: var(--sp-1) 0 var(--sp-2); overflow-wrap: anywhere; }
+.note { font-size: var(--fs-caption); color: var(--c-text-2); line-height: var(--lh-body); margin: var(--sp-3) 0 0; }
+.btns-flush { margin-top: 0; }
+.chips-scroll { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: var(--sp-3) calc(-1 * var(--sp-4)) var(--sp-1); padding: 0 var(--sp-4); }
+.chips-scroll::-webkit-scrollbar { display: none; }
+.chips-scroll .chip { flex: none; white-space: nowrap; }
+.empty-state { display: flex; flex-direction: column; align-items: center; text-align: center; padding: var(--sp-5) var(--sp-2) var(--sp-2); }
+.empty-state .es-ic { width: 56px; height: 56px; border-radius: 50%; background: var(--c-brand-soft); color: var(--c-brand); display: grid; place-items: center; margin-bottom: var(--sp-3); }
+.empty-state .es-t { font-size: var(--fs-body); font-weight: var(--fw-semibold); }
+.empty-state .es-p { font-size: var(--fs-callout); color: var(--c-text-2); line-height: var(--lh-body); margin: var(--sp-1) 0 0; max-width: 360px; }
+.empty-state .btns { width: 100%; max-width: 420px; }
+/* Extrato */
+.ext .seg { margin: var(--sp-1) 0 var(--sp-1); }
+.ext .monthnav { background: var(--c-surface); border-radius: var(--r-pill); padding: 0 var(--sp-1); margin: var(--sp-3) 0 0; box-shadow: var(--sh-1); }
+.ext .monthnav h2 { font-size: var(--fs-body); font-weight: var(--fw-semibold); }
+.ext .monthnav h2::first-letter { text-transform: uppercase; }
+.day-head { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-caption); font-weight: var(--fw-semibold); color: var(--c-text-2); padding: var(--sp-3) 0 var(--sp-1); border-top: 1px solid var(--c-line); font-variant-numeric: tabular-nums; }
+.day-head:first-child { border-top: 0; padding-top: var(--sp-1); }
+.day-head .grow { flex: 1; color: var(--c-text); }
+.day-head + .item { border-top: 0; }
+.type-row { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-2) 0; font-size: var(--fs-callout); }
+.type-row .ico { color: var(--c-brand); display: grid; }
+.type-row .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.meter { display: block; height: 6px; border-radius: var(--r-pill); background: var(--c-neutral-soft); overflow: hidden; }
+.meter i { display: block; height: 100%; border-radius: var(--r-pill); background: var(--c-brand); }
+.inv-list { margin-top: var(--sp-2); border-top: 1px solid var(--c-line); }
+.inv-list .link-row .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.inv-list .link-row .t { font-weight: var(--fw-semibold); }
+
 /* ---------- Mac ---------- */
 @media (min-width: 900px) {
   .tabbar { top: 0; bottom: 0; right: auto; width: 96px; flex-direction: column; justify-content: flex-start; gap: var(--sp-2); padding: var(--sp-6) 0; border-top: 0; border-right: 1px solid var(--c-line); }
@@ -315,6 +347,7 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
   .cal .d .b { font-size: var(--fs-micro); }
   .cc-strip { margin: 0; padding: var(--sp-2) 0 var(--sp-3); }
   .bal-value { font-size: 40px; }
+  .ext .seg, .ext .monthnav { max-width: 560px; }
 }
 /* iPhone pequeno (SE / mini) */
 @media (max-width: 360px) {

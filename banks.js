@@ -383,14 +383,20 @@ function creditOfMonth(ym) {
 
 function txRow(t) {
   const tt = TX_TYPES[t.type] || TX_TYPES.outros, inc = t.amount > 0;
-  const sub = [t.label || tt.name, !ui.extAcc && t.accountId ? accName(t.accountId) : ''].filter(Boolean).join(' · ');
+  const cat = t.own ? 'Entre suas contas' : (t.category && t.category !== 'outros' ? (CATS[t.category] || CATS.outros).name : '');
+  const sub = [t.label || tt.name, !ui.extAcc && t.accountId ? accName(t.accountId) : '', cat].filter(Boolean).join(' · ');
   return `<button class="item" data-tx="${esc(t.id)}">
     <div class="ic ${inc ? 'inc' : ''} ${t.own ? 'done' : ''}">${ic(t.own ? 'repeat' : tt.icon)}</div>
-    <div class="grow"><div class="s" style="margin:0 0 2px">${esc(sub)}</div><div class="t">${esc(t.name)}</div>
-      ${t.own || (t.category && t.category !== 'outros') ? `<div class="s">${t.own ? 'Entre suas contas' : (CATS[t.category] || CATS.outros).name}</div>` : ''}</div>
+    <div class="grow"><div class="t">${esc(t.name)}</div><div class="s">${esc(sub)}</div></div>
     <div class="v ${inc ? 'pos' : ''}">${inc ? '+ ' : '- '}${money(Math.abs(t.amount))}</div></button>`;
 }
-const dayHeader = d => `<div class="small strong" style="color:var(--text);margin:14px 0 2px">${dayLabel(d)}</div>`;
+// Cabeçalho de dia com o saldo do dia (entradas menos saídas, sem transferências entre contas)
+const dayHeader = (d, list = []) => {
+  const net = round2(list.filter(t => !t.own).reduce((s, t) => s + t.amount, 0));
+  return `<div class="day-head"><span class="grow">${dayLabel(d)}</span>${list.length ? `<span class="${net > 0 ? 'pos' : ''}">${net > 0 ? '+ ' : net < 0 ? '- ' : ''}${money(Math.abs(net))}</span>` : ''}</div>`;
+};
+// Estado vazio padrão: ícone, título, texto e próxima ação
+const emptyState = (icon, title, text, actions = '') => `<div class="empty-state"><span class="es-ic">${ic(icon)}</span><div class="es-t">${title}</div><p class="es-p">${text}</p>${actions ? `<div class="btns">${actions}</div>` : ''}</div>`;
 
 function viewExt() {
   const ym = ui.extYm, mode = ui.extMode;
@@ -398,48 +404,48 @@ function viewExt() {
       <button class="icon-btn" data-action="ext-prev" aria-label="Mês anterior">${ic('left')}</button>
       <h2>${monthYear(ym)}</h2>
       <button class="icon-btn" data-action="ext-next" aria-label="Próximo mês">${ic('right')}</button></div>`;
-  const seg = `<div class="seg" style="margin:6px 0 4px"><button class="${mode === 'conta' ? 'on' : ''}" data-action="ext-mode" data-v="conta">Conta corrente</button><button class="${mode === 'credito' ? 'on' : ''}" data-action="ext-mode" data-v="credito">Cartão de crédito</button></div>`;
+  const seg = `<div class="seg" role="tablist"><button role="tab" aria-selected="${mode === 'conta'}" class="${mode === 'conta' ? 'on' : ''}" data-action="ext-mode" data-v="conta">Conta corrente</button><button role="tab" aria-selected="${mode === 'credito'}" class="${mode === 'credito' ? 'on' : ''}" data-action="ext-mode" data-v="credito">Cartão de crédito</button></div>`;
   let body;
   if (mode === 'conta') {
     if (!hasAccounts()) {
-      body = card(`<div class="empty">Cadastre suas contas e importe o extrato (PDF ou OFX) para ver Pix, débito, transferências e boletos separados do cartão.</div>
-        <div class="btns"><button class="btn primary" data-action="import">Importar extrato</button><button class="btn outline" data-action="new-acc">Adicionar conta</button></div>`);
+      body = card(emptyState('wallet', 'Nenhuma conta cadastrada', 'Cadastre suas contas e importe o extrato (PDF ou OFX) para ver Pix, débito, transferências e boletos separados do cartão.',
+        `<button class="btn primary" data-action="import">Importar extrato</button><button class="btn outline" data-action="new-acc">Adicionar conta</button>`));
     } else {
-      const list = contaTxOfMonth(ym, ui.extAcc), s = contaSummary(list);
-      const chips = `<div class="chips" style="margin-top:10px"><button class="chip ${!ui.extAcc ? 'on' : ''}" data-action="ext-acc" data-id="">Todas</button>${state.accounts.map(a => `<button class="chip ${ui.extAcc === a.id ? 'on' : ''}" data-action="ext-acc" data-id="${a.id}">${bankDot(a.bank, 9)}${esc(a.name)}</button>`).join('')}</div>`;
-      const types = Object.entries(s.byType).sort((a, b) => b[1] - a[1]);
+      const list = contaTxOfMonth(ym, ui.extAcc), s = contaSummary(list), res = round2(s.in - s.out - s.fatura);
+      const chips = `<div class="chips chips-scroll"><button class="chip ${!ui.extAcc ? 'on' : ''}" data-action="ext-acc" data-id="">Todas</button>${state.accounts.map(a => `<button class="chip ${ui.extAcc === a.id ? 'on' : ''}" data-action="ext-acc" data-id="${a.id}">${bankDot(a.bank, 9)}${esc(a.name)}</button>`).join('')}</div>`;
+      const types = Object.entries(s.byType).sort((a, b) => b[1] - a[1]), max = types.length ? types[0][1] : 0;
       const groups = {};
       for (const t of list) (groups[t.date] ||= []).push(t);
       body = `${chips}
       <div class="cols"><div>
-        ${card(`<div class="small">Movimentação da conta corrente</div>
-          <div class="row" style="margin-top:12px"><span class="grow">Entradas</span><b class="pos">${money(s.in)}</b></div>
-          <div class="row" style="margin-top:10px"><span class="grow">Saídas (Pix, débito, boletos…)</span><b>${money(s.out)}</b></div>
-          <div class="row" style="margin-top:10px"><span class="grow">Pagamento de faturas</span><b>${money(s.fatura)}</b></div>
-          <div class="sep"></div>
-          <div class="row"><span class="grow strong">Resultado do mês</span><span class="mid ${s.in - s.out - s.fatura < 0 ? 'neg' : 'pos'}">${money(round2(s.in - s.out - s.fatura))}</span></div>
-          ${s.own ? `<div class="small" style="margin-top:10px">Transferências entre suas contas (fora da soma): ${money(s.own)}</div>` : ''}`)}
-        ${types.length ? card(`<div class="small" style="margin-bottom:4px">Saídas por tipo</div>${types.map(([k, v]) => `<div class="row" style="margin-top:10px"><span style="color:var(--orange)">${ic((TX_TYPES[k] || TX_TYPES.outros).icon)}</span><span class="grow">${(TX_TYPES[k] || TX_TYPES.outros).name}</span><b>${money(v)}</b></div>`).join('')}`) : ''}
-        <div class="btns" style="margin-top:0"><button class="btn outline" data-action="import">${ic('upload')} Importar extrato</button></div>
+        ${card(`<div class="sum-lbl">Resultado do mês</div>
+          <div class="sum-value ${res < 0 ? 'neg' : res > 0 ? 'pos' : ''}">${res > 0 ? '+ ' : ''}${money(res)}</div>
+          <div class="kv"><span class="grow">Entradas</span><b class="pos">${money(s.in)}</b></div>
+          <div class="kv"><span class="grow">Saídas (Pix, débito, boletos…)</span><b>${money(s.out)}</b></div>
+          <div class="kv"><span class="grow">Pagamento de faturas</span><b>${money(s.fatura)}</b></div>
+          ${s.own ? `<p class="note">Transferências entre suas contas ficam fora da soma: ${money(s.own)}</p>` : ''}`)}
+        ${types.length ? card(`<div class="card-title">Saídas por tipo</div>${types.map(([k, v]) => `<div class="type-row"><span class="ico">${ic((TX_TYPES[k] || TX_TYPES.outros).icon)}</span><span class="grow"><span class="row"><span class="grow">${(TX_TYPES[k] || TX_TYPES.outros).name}</span><b>${money(v)}</b></span><span class="meter"><i style="width:${max ? Math.max(3, v / max * 100) : 0}%"></i></span></span></div>`).join('')}`) : ''}
+        <div class="btns btns-flush"><button class="btn outline" data-action="import">${ic('upload')} Importar extrato</button></div>
       </div><div>
-        <div class="section-title" style="margin-top:14px">Lançamentos</div>
-        ${card(list.length ? Object.entries(groups).map(([d, l]) => dayHeader(d) + l.map(txRow).join('')).join('') : `<div class="empty">Nenhum lançamento na conta neste mês.</div>`)}
+        <div class="section-title">Lançamentos</div>
+        ${card(list.length ? Object.entries(groups).map(([d, l]) => dayHeader(d, l) + l.map(txRow).join('')).join('')
+          : emptyState('list', 'Nenhum lançamento neste mês', 'Importe o extrato do banco para ver aqui Pix, débito, transferências e boletos.', `<button class="btn outline" data-action="import">Importar extrato</button>`))}
       </div></div>`;
     }
   } else {
     const rows = creditOfMonth(ym), total = round2(rows.reduce((s, r) => s + r.inv.total, 0));
-    body = !state.cards.length ? card(`<div class="empty">Nenhum cartão cadastrado.</div><div class="btns"><button class="btn primary" data-action="new" data-kind="card">Adicionar cartão</button></div>`) : `
+    body = !state.cards.length ? card(emptyState('card', 'Nenhum cartão cadastrado', 'Cadastre seus cartões com dia de fechamento e vencimento para ver aqui as faturas e as compras no crédito.', `<button class="btn primary" data-action="new" data-kind="card">Adicionar cartão</button>`)) : `
       <div class="cols"><div>
-        ${card(`<div class="small">Faturas que vencem em ${monthLabel(ym)}</div><div class="big">${money(total)}</div>
-          ${rows.map(({ c, inv }) => `<button class="link-row" data-action="open-card-id" data-id="${c.id}" data-ym="${ym}"><span class="mc"><i></i><i></i></span><span style="flex:1">${esc(c.name)} <span class="small">· vence ${shortDate(inv.due)}</span>${inv.total > 0 ? ` <span class="badge ${inv.status === 'paga' ? 'ok' : inv.status === 'vencida' ? 'late' : ''}">${inv.status}</span>` : ''}</span><b>${money(inv.total)}</b>${ic('right', 'chev')}</button>`).join('')}
-          <p class="small" style="line-height:1.5;margin:10px 0 0">Fatura no mês errado? Toque nela e use <b>Mudar mês desta fatura</b>.</p>`)}
+        ${card(`<div class="sum-lbl">Faturas que vencem em ${monthLabel(ym)}</div><div class="sum-value">${money(total)}</div>
+          <div class="inv-list">${rows.map(({ c, inv }) => `<button class="link-row" data-action="open-card-id" data-id="${c.id}" data-ym="${ym}"><span class="mc"><i></i><i></i></span><span class="grow"><span class="t">${esc(c.name)}</span><span class="small">Vence ${shortDate(inv.due)}${inv.total > 0 ? ` · <span class="badge ${inv.status === 'paga' ? 'ok' : inv.status === 'vencida' ? 'late' : ''}">${inv.status}</span>` : ''}</span></span><b>${money(inv.total)}</b>${ic('right', 'chev')}</button>`).join('')}</div>
+          <p class="note">Fatura no mês errado? Toque nela e use <b>Mudar mês desta fatura</b>.</p>`)}
       </div><div>
-        <div class="section-title" style="margin-top:14px">Compras no crédito</div>
+        <div class="section-title">Compras no crédito</div>
         ${rows.map(({ c, inv }) => inv.items.length ? card(`<div class="card-head"><span class="mc"><i></i><i></i></span><span class="grow strong">${esc(c.name)}</span><b>${money(inv.total)}</b></div>
-          ${inv.items.map(x => cardItemRow(x, true)).join('')}`) : '').join('') || card(`<div class="empty">Nenhuma compra nas faturas deste mês.</div>`)}
+          ${inv.items.map(x => cardItemRow(x, true)).join('')}`) : '').join('') || card(emptyState('cart', 'Nenhuma compra neste mês', 'As compras das faturas que vencem neste mês aparecem aqui, com parcela e categoria.'))}
       </div></div>`;
   }
-  return `${pageTitle('Extrato')}<div class="wrap">${seg}${months}${body}</div>`;
+  return `${pageTitle('Extrato')}<div class="wrap ext">${seg}${months}${body}</div>`;
 }
 
 // ---------- Sheets ----------
