@@ -336,6 +336,19 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .inv-list .link-row .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .inv-list .link-row .t { font-weight: var(--fw-semibold); }
 
+/* Cartões */
+.cc .cc-lbl { font-size: var(--fs-caption); opacity: .85; margin-top: 6px; }
+.cards-page .dots-nav { margin-bottom: var(--sp-1); }
+.inv-nav { background: var(--c-surface-2); border-radius: var(--r-pill); padding: 0 var(--sp-1); margin: 0 0 var(--sp-3); }
+.inv-nav h2 { font-size: var(--fs-body); font-weight: var(--fw-semibold); }
+.inv-nav h2::first-letter { text-transform: uppercase; }
+.inv-dates { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); font-size: var(--fs-caption); color: var(--c-text-2); }
+.inv-dates .best { color: var(--c-text); font-weight: var(--fw-semibold); }
+.lim-v { font-size: var(--fs-headline); }
+.lim-meter { margin-top: var(--sp-2); height: 8px; }
+.btn.danger-text { color: var(--c-danger); width: 100%; margin-top: var(--sp-2); flex: none; }
+.btn.danger-text:active { background: var(--c-danger-soft); }
+
 /* ---------- Mac ---------- */
 @media (min-width: 900px) {
   .tabbar { top: 0; bottom: 0; right: auto; width: 96px; flex-direction: column; justify-content: flex-start; gap: var(--sp-2); padding: var(--sp-6) 0; border-top: 0; border-right: 1px solid var(--c-line); }
@@ -352,6 +365,7 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 /* iPhone pequeno (SE / mini) */
 @media (max-width: 360px) {
   :root { --fs-display: 30px; }
+  .btn { padding: 0 var(--sp-2); }
   .quick button { width: 64px; }
   .quick .sq { width: 54px; height: 54px; }
 }

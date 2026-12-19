@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '28 · design: extrato';
+const APP_VERSION = '29 · design: cartões';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -541,58 +541,65 @@ function viewPay() {
 }
 
 function viewCards() {
-  if (!state.cards.length) return `${pageTitle('Cartões')}<div class="wrap">${card(`<div class="empty">Adicione seu primeiro cartão de crédito para acompanhar faturas e parcelas.</div><div class="btns"><button class="btn primary" data-action="new" data-kind="card">Adicionar cartão</button></div>`)}</div>`;
+  if (!state.cards.length) return `${pageTitle('Cartões')}<div class="wrap">${card(emptyState('card', 'Nenhum cartão ainda', 'Adicione seu primeiro cartão de crédito, com dia de fechamento e vencimento, para acompanhar faturas, parcelas e o limite.', `<button class="btn primary" data-action="new" data-kind="card">Adicionar cartão</button>`))}</div>`;
   ui.cardIdx = Math.min(ui.cardIdx, state.cards.length - 1);
   const c = state.cards[ui.cardIdx];
   const ym = ui.cardYm || openInvoiceYm(c);
   const inv = invoice(c, ym), used = cardUsed(c);
   const statusLbl = { aberta: 'Fatura aberta', fechada: 'Fatura fechada', vencida: 'Fatura vencida', paga: 'Fatura paga', 'sem compras': 'Fatura sem compras', prevista: 'Fatura prevista (parcelas)' }[inv.status] || 'Fatura';
+  const badge = inv.status === 'paga' ? 'ok' : inv.status === 'vencida' ? 'late' : inv.status === 'fechada' ? 'soon' : '';
   const groups = {};
   for (const x of inv.items) (groups[x.e.date] ||= []).push(x);
   const strip = state.cards.map((k, i) => {
     const ki = invoice(k, openInvoiceYm(k));
-    return `<button class="cc ${i === ui.cardIdx ? '' : 'dim'}" data-action="pick-card" data-i="${i}" style="background:linear-gradient(135deg, ${k.color}, ${k.color}dd)">
+    return `<button class="cc ${i === ui.cardIdx ? '' : 'dim'}" data-action="pick-card" data-i="${i}" aria-pressed="${i === ui.cardIdx}" style="background:linear-gradient(135deg, ${k.color}, ${k.color}dd)">
       <div class="top"><span><span class="mc"><i></i><i></i></span>Crédito</span><span>${esc(k.last4 || '')}</span></div>
-      <div><div class="name">${esc(k.name)}</div><div class="small" style="color:#fff;opacity:.85;margin-top:6px">Fatura aberta</div><div class="val">${money(ki.total)}</div></div>
+      <div><div class="name">${esc(k.name)}</div><div class="cc-lbl">Fatura aberta</div><div class="val">${money(ki.total)}</div></div>
     </button>`;
   }).join('');
+  const pct = c.limit ? Math.min(100, Math.max(0, used / c.limit * 100)) : 0;
+  const hasImp = !!state.invoices[`${c.id}:${ym}`];
+  // 1) Fatura do mês: a peça principal
+  const invCard = card(`
+    <div class="monthnav inv-nav">
+      <button class="icon-btn" data-action="inv-prev" aria-label="Fatura anterior">${ic('left')}</button>
+      <h2>${monthYear(ym)}</h2>
+      <button class="icon-btn" data-action="inv-next" aria-label="Próxima fatura">${ic('right')}</button>
+    </div>
+    <div class="row"><span class="grow sum-lbl">${statusLbl}</span><span class="badge ${badge}">${inv.status}</span></div>
+    <div class="sum-value">${money(inv.total)}</div>
+    <div class="inv-dates"><span>Fecha ${shortDate(inv.closing)}</span><span>Vence ${shortDate(inv.due)}</span><span class="best">Melhor compra: dia ${bestBuyDay(c)}</span></div>
+    <div class="btns">
+      ${inv.total > 0 ? `<button class="btn primary" data-action="toggle-inv" data-key="${inv.key}">${inv.paid ? 'Desmarcar' : 'Marcar paga'}</button>` : ''}
+      <button class="btn outline" data-action="edit-card" data-id="${c.id}">Editar cartão</button>
+    </div>`);
+  // 2) Limite com barra de uso
+  const limitCard = card(`<div class="row"><span class="grow sum-lbl">Limite disponível</span><b class="lim-v">${c.limit ? money(c.limit - used) : '—'}</b></div>
+    ${c.limit ? `<span class="meter lim-meter"><i style="width:${pct}%"></i></span><div class="note">Usado ${money(used)} de ${money(c.limit)}</div>` : `<div class="note">Informe o limite em Editar cartão para acompanhar quanto ainda dá para usar.</div>`}`);
+  // 3) Ajustes da fatura (menos usados, ficam por último e discretos)
+  const adjust = inv.total > 0 || hasImp ? card(`<div class="card-title">Ajustes desta fatura</div>
+    ${inv.total > 0 ? `<p class="note">Vencimento no mês errado? Mude o mês desta fatura:</p>
+      <div class="btns"><button class="btn outline" data-action="move-inv" data-id="${c.id}" data-ym="${ym}" data-to="${ymAdd(ym, -1)}">${ic('left')} ${monthLabel(ymAdd(ym, -1))}</button><button class="btn outline" data-action="move-inv" data-id="${c.id}" data-ym="${ym}" data-to="${ymAdd(ym, 1)}">${monthLabel(ymAdd(ym, 1))} ${ic('right')}</button></div>` : ''}
+    ${hasImp ? `<button class="btn ghost danger-text" data-action="del-imp-inv" data-id="${c.id}" data-ym="${ym}">Excluir fatura importada</button>`
+      : `<button class="btn ghost danger-text" data-action="skip-inv" data-key="${inv.key}" data-id="${c.id}" data-ym="${ym}">Esta fatura não existe: excluir</button>`}`) : '';
+  const dayTot = l => round2(l.reduce((s, x) => s + x.p.amount, 0));
   return `${pageTitle('Cartões')}
-  <div class="wrap">
+  <div class="wrap cards-page">
     <div class="cc-strip" id="ccstrip">${strip}</div>
-    <div class="dots-nav">${state.cards.map((_, i) => `<i class="${i === ui.cardIdx ? 'on' : ''}"></i>`).join('')}</div>
+    ${state.cards.length > 1 ? `<div class="dots-nav">${state.cards.map((_, i) => `<i class="${i === ui.cardIdx ? 'on' : ''}"></i>`).join('')}</div>` : ''}
     <div class="cols"><div>
-      ${card(`<div class="row"><span class="grow">Limite disponível</span><b>${c.limit ? money(c.limit - used) : '—'}</b></div>
-        ${c.limit ? `<div class="small" style="margin-top:4px">Usado ${money(used)} de ${money(c.limit)}</div>` : ''}`)}
-      ${card(`
-        <div class="monthnav">
-          <button class="icon-btn" data-action="inv-prev">${ic('left')}</button>
-          <h2>${monthYear(ym)}</h2>
-          <button class="icon-btn" data-action="inv-next">${ic('right')}</button>
-        </div>
-        <div class="row"><span class="grow">${statusLbl}</span><span class="badge ${inv.status === 'paga' ? 'ok' : inv.status === 'vencida' ? 'late' : inv.status === 'fechada' ? 'soon' : ''}">${inv.status}</span></div>
-        <div class="big">${money(inv.total)}</div>
-        <div class="small" style="margin-top:6px">Fecha em ${shortDate(inv.closing)} · vence em ${shortDate(inv.due)}</div>
-        <div class="small strong" style="margin-top:4px;color:var(--text)">Melhor data de compra: dia ${bestBuyDay(c)}</div>
-        <div class="btns">
-          <button class="btn outline" data-action="edit-card" data-id="${c.id}">Editar cartão</button>
-          ${inv.total > 0 ? `<button class="btn primary" data-action="toggle-inv" data-key="${inv.key}">${inv.paid ? 'Desmarcar' : 'Marcar paga'}</button>` : ''}
-        </div>
-        ${inv.total > 0 ? `<div class="small" style="margin:14px 2px 6px">Mudar mês desta fatura (vencimento errado)</div>
-          <div class="btns" style="margin-top:0"><button class="btn outline" data-action="move-inv" data-id="${c.id}" data-ym="${ym}" data-to="${ymAdd(ym, -1)}">${ic('left')} ${monthLabel(ymAdd(ym, -1))}</button><button class="btn outline" data-action="move-inv" data-id="${c.id}" data-ym="${ym}" data-to="${ymAdd(ym, 1)}">${monthLabel(ymAdd(ym, 1))} ${ic('right')}</button></div>` : ''}
-        ${state.invoices[`${c.id}:${ym}`] ? `<button class="btn ghost" style="margin-top:8px;width:100%;color:var(--red)" data-action="del-imp-inv" data-id="${c.id}" data-ym="${ym}">Excluir fatura importada</button>`
-          : inv.total > 0 ? `<button class="btn ghost" style="margin-top:8px;width:100%;color:var(--red)" data-action="skip-inv" data-key="${inv.key}" data-id="${c.id}" data-ym="${ym}">Esta fatura não existe: excluir</button>` : ''}
-      `)}
+      ${invCard}
       <div class="quick">
         <button data-action="new" data-kind="expense" data-card="${c.id}"><span class="sq">${ic('cart')}</span>Nova compra</button>
         <button data-action="import-card" data-id="${c.id}"><span class="sq">${ic('upload')}</span>Importar fatura</button>
         <button data-action="new" data-kind="card"><span class="sq">${ic('plus')}</span>Novo cartão</button>
       </div>
+      ${limitCard}
+      ${adjust}
     </div><div>
-      <div class="section-title" style="margin-top:14px">Lançamentos da fatura</div>
-      ${card(Object.keys(groups).length ? Object.entries(groups).map(([d, list]) => `
-        <div class="small strong" style="color:var(--text);margin-top:8px">${dayLabel(d)}</div>
-        ${list.map(x => cardItemRow(x, false)).join('')}
-      `).join('') : `<div class="empty">Nenhuma compra nesta fatura.</div>`)}
+      <div class="section-title">Compras desta fatura</div>
+      ${card(Object.keys(groups).length ? Object.entries(groups).map(([d, list]) => `<div class="day-head"><span class="grow">${dayLabel(d)}</span><span>${money(dayTot(list))}</span></div>${list.map(x => cardItemRow(x, false)).join('')}`).join('')
+        : emptyState('cart', 'Nenhuma compra nesta fatura', 'Lance uma compra ou importe a fatura do banco (PDF ou planilha) para ver as compras aqui.', `<button class="btn outline" data-action="import-card" data-id="${c.id}">Importar fatura</button>`))}
     </div></div>
   </div>`;
 }
