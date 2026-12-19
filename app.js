@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '29 · design: cartões';
+const APP_VERSION = '30 · design: contas a pagar';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -512,34 +512,37 @@ function viewPay() {
   const exp = evs.filter(e => e.kind === 'expense'), inc = evs.filter(e => e.kind === 'income');
   const late = exp.filter(e => !e.paid && e.date < t), open = exp.filter(e => !e.paid && e.date >= t), done = exp.filter(e => e.paid);
   const sum = a => a.reduce((s, e) => s + e.amount, 0);
+  const total = sum(late) + sum(open), all = total + sum(done), pct = all ? Math.min(100, sum(done) / all * 100) : 0;
   const tabs = [-1, 0, 1, 2].map(n => ymAdd(ymOf(t), n));
-  const block = (title, list, emptyMsg) => `<div class="section-title">${title}</div>${card(list.length ? list.map(e => itemRow(e)).join('') : `<div class="empty">${emptyMsg}</div>`)}`;
+  const block = (title, list, empty, cls = '') => `<div class="section-title ${cls}"><span class="grow">${title}</span>${list.length ? `<span class="count">${list.length}</span>` : ''}</div>${card(list.length ? list.map(e => itemRow(e)).join('') : empty)}`;
+  const recs = state.recurring.length ? state.recurring.map(r => `<button class="item" data-action="edit-rec" data-id="${r.id}">
+      <div class="ic ${r.kind === 'income' ? 'inc' : ''}">${ic((CATS[r.category] || CATS.outros).icon)}</div>
+      <div class="grow"><div class="t">${esc(r.name)}</div><div class="s">Todo dia ${r.day}${r.end ? ' · até ' + monthYear(r.end) : ''}</div></div>
+      <div class="v ${r.kind === 'income' ? 'pos' : ''}">${money(r.amount)}</div></button>`).join('') + `<div class="btns"><button class="btn outline" data-action="new" data-kind="recurring">+ Nova conta fixa</button></div>`
+    : emptyState('repeat', 'Nenhuma conta fixa', 'Cadastre luz, internet, aluguel e salário uma vez só: eles aparecem sozinhos todo mês.', `<button class="btn primary" data-action="new" data-kind="recurring">+ Nova conta fixa</button>`);
   return `${pageTitle('Pagamentos')}
-  <div class="wrap">
-    <div class="tabs-line">${tabs.map(m => `<button class="${m === ym ? 'on' : ''}" data-action="pay-ym" data-ym="${m}">${cap(monthLabel(m))}</button>`).join('')}</div>
+  <div class="wrap pay-page">
+    <div class="chips chips-scroll month-chips" role="tablist">${tabs.map(m => `<button role="tab" aria-selected="${m === ym}" class="chip ${m === ym ? 'on' : ''}" data-action="pay-ym" data-ym="${m}">${cap(monthLabel(m))}</button>`).join('')}</div>
     <div class="cols"><div>
-      ${card(`<div class="small">Meus compromissos</div>
-        <div class="mid" style="margin-top:6px;line-height:1.3">Você tem ${money(sum(late) + sum(open))} em pagamentos previstos para ${monthLabel(ym)}</div>
+      ${card(`<div class="sum-lbl">A pagar em ${monthLabel(ym)}</div>
+        <div class="sum-value ${late.length ? 'neg' : ''}">${money(total)}</div>
+        ${all ? `<span class="meter pay-meter"><i style="width:${pct}%"></i></span><div class="note">${money(sum(done))} pagos de ${money(all)} no mês</div>` : ''}
         <div class="sep"></div>
-        <div class="row"><span style="color:var(--orange)">${ic('warn')}</span><span class="grow">Vencidos</span><b class="${late.length ? 'neg' : ''}">${money(sum(late))}</b></div>
-        <div class="row" style="margin-top:12px"><span style="color:var(--orange)">${ic('barcode')}</span><span class="grow">A vencer</span><b>${money(sum(open))}</b></div>
-        <div class="row" style="margin-top:12px"><span style="color:var(--orange)">${ic('check')}</span><span class="grow">Pagos</span><b>${money(sum(done))}</b></div>
-      `)}
-      ${late.length ? block('Vencidos', late, '') : ''}
-      ${block('A vencer', open, 'Nada a vencer neste mês.')}
-      ${block('Receitas', inc, 'Nenhuma receita prevista.')}
+        <div class="month-sum">
+          <div><span class="k">${ic('warn')} Vencidos</span><span class="v ${late.length ? 'neg' : ''}">${money(sum(late))}</span></div>
+          <div><span class="k">${ic('barcode')} A vencer</span><span class="v">${money(sum(open))}</span></div>
+          <div><span class="k">${ic('check')} Pagos</span><span class="v">${money(sum(done))}</span></div>
+        </div>`)}
+      ${late.length ? block('Vencidos', late, '', 'is-late') : ''}
+      ${block('A vencer', open, emptyState('check', 'Nada a vencer neste mês', late.length ? 'Só faltam os vencidos acima.' : 'Tudo em dia por aqui.'))}
+      ${block('Receitas', inc, emptyState('income', 'Nenhuma receita prevista', 'Cadastre o salário como receita fixa para ver aqui o que entra no mês.'))}
     </div><div>
       ${done.length ? block('Pagos', done, '') : ''}
       <div class="section-title">Contas e receitas fixas</div>
-      ${card(state.recurring.length ? state.recurring.map(r => `<button class="item" data-action="edit-rec" data-id="${r.id}">
-        <div class="ic ${r.kind === 'income' ? 'inc' : ''}">${ic((CATS[r.category] || CATS.outros).icon)}</div>
-        <div class="grow"><div class="t">${esc(r.name)}</div><div class="s">Todo dia ${r.day}${r.end ? ' · até ' + monthYear(r.end) : ''}</div></div>
-        <div class="v ${r.kind === 'income' ? 'pos' : ''}">${money(r.amount)}</div></button>`).join('') : `<div class="empty">Cadastre luz, internet, aluguel, salário…</div>`)
-        .replace('</section>', `<div class="btns"><button class="btn outline" data-action="new" data-kind="recurring">+ Nova conta fixa</button></div></section>`)}
+      ${card(recs)}
     </div></div>
   </div>`;
 }
-
 function viewCards() {
   if (!state.cards.length) return `${pageTitle('Cartões')}<div class="wrap">${card(emptyState('card', 'Nenhum cartão ainda', 'Adicione seu primeiro cartão de crédito, com dia de fechamento e vencimento, para acompanhar faturas, parcelas e o limite.', `<button class="btn primary" data-action="new" data-kind="card">Adicionar cartão</button>`))}</div>`;
   ui.cardIdx = Math.min(ui.cardIdx, state.cards.length - 1);
