@@ -455,12 +455,12 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 
 /* ---------- Bloqueio (PIN / Face ID) ---------- */
 .lock { position: fixed; inset: 0; z-index: 100; display: flex; flex-direction: column; background: var(--c-surface); overflow: auto; }
-.lock-top { background: linear-gradient(160deg, var(--c-brand-light) 0%, var(--c-brand) 55%, var(--c-brand-strong) 100%); color: var(--c-on-brand); padding: calc(env(safe-area-inset-top) + 22px) var(--sp-6) 26px; border-radius: 0 0 var(--r-2xl) var(--r-2xl); }
+.lock-top { background: linear-gradient(160deg, var(--c-brand-light) 0%, var(--c-brand) 55%, var(--c-brand-strong) 100%); color: var(--c-on-brand); padding: calc(env(safe-area-inset-top) + var(--sp-5)) var(--sp-6) var(--sp-6); border-radius: 0 0 var(--r-2xl) var(--r-2xl); }
 .lock-brand { display: flex; align-items: center; gap: var(--sp-2); font-weight: var(--fw-bold); font-size: var(--fs-body); opacity: .95; }
 .lock-brand svg { width: 20px; height: 20px; }
 .lock-user { display: flex; align-items: center; gap: var(--sp-3); margin-top: var(--sp-7); }
-.lock-user .avatar { width: 48px; height: 48px; font-size: 17px; }
-.lock-name { font-size: 20px; font-weight: var(--fw-bold); }
+.lock-user .avatar { width: 48px; height: 48px; font-size: var(--fs-lead); background-size: cover; background-position: center; }
+.lock-name { font-size: var(--fs-title); font-weight: var(--fw-bold); line-height: var(--lh-tight); }
 .lock-sub { font-size: var(--fs-callout); opacity: .92; margin-top: 2px; }
 .lock-mid { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 110px; }
 .lock-dots { display: flex; gap: var(--sp-4); }
@@ -470,11 +470,16 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 @keyframes lkshake { 20%,60% { transform: translateX(-9px); } 40%,80% { transform: translateX(9px); } }
 .lock-msg { min-height: 20px; margin-top: var(--sp-3); color: var(--c-danger); font-size: var(--fs-callout); font-weight: var(--fw-semibold); }
 .lock-pad { display: grid; grid-template-columns: repeat(3, 76px); gap: var(--sp-3) var(--sp-7); justify-content: center; padding: 0 0 var(--sp-2); }
-.lock-pad button { width: 76px; height: 76px; border-radius: 50%; border: 0; background: var(--c-bg); font-size: 28px; font-weight: var(--fw-semibold); color: var(--c-text); display: grid; place-items: center; cursor: pointer; font-family: inherit; }
+.lock-pad button { width: 76px; height: 76px; border-radius: 50%; border: 0; background: var(--c-bg); font-size: var(--fs-display); font-weight: var(--fw-medium); color: var(--c-text); display: grid; place-items: center; cursor: pointer; font-family: inherit; }
 .lock-pad button:active { background: var(--c-surface-3); }
-.lock-pad button[data-lk="bio"], .lock-pad button[data-lk="del"] { background: transparent; color: var(--c-accent); }
+.lock-pad button[data-lk="bio"], .lock-pad button[data-lk="del"], .lock-pad button[data-lkc="del"] { background: transparent; color: var(--c-accent); }
 .lock-pad svg { width: 30px; height: 30px; }
-.lock-forgot { border: 0; background: none; color: var(--c-brand-text); font-weight: var(--fw-semibold); font-size: var(--fs-body); padding: var(--sp-3); min-height: var(--touch); margin: 0 auto calc(env(safe-area-inset-bottom) + 12px); cursor: pointer; font-family: inherit; }
+.lock-forgot { border: 0; background: none; color: var(--c-brand-text); font-weight: var(--fw-semibold); font-size: var(--fs-body); padding: var(--sp-3); min-height: var(--touch); margin: 0 auto calc(env(safe-area-inset-bottom) + var(--sp-3)); cursor: pointer; font-family: inherit; }
+.lock .btn { flex: none; }
+.btn[hidden] { display: none; } /* o Cancelar do login só aparece enquanto espera o Google */
+.lock-form { justify-content: flex-start; align-items: stretch; gap: var(--sp-3); padding: var(--sp-6) var(--sp-6) var(--sp-2); }
+.lock-text { margin: 0; font-size: var(--fs-callout); color: var(--c-text-2); line-height: var(--lh-body); }
+.lock-foot { text-align: center; margin: 0 var(--sp-6) calc(env(safe-area-inset-bottom) + var(--sp-4)); font-size: var(--fs-caption); color: var(--c-text-2); line-height: var(--lh-body); }
 @media (min-width: 900px) { .lock { align-items: center; } .lock > * { width: 420px; max-width: 100%; } }
 
 /* ---------- Barra com + no meio, Menu em grade, Perfil ---------- */
@@ -512,9 +517,11 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 }
 
 /* ---------- Login ---------- */
-.login .lock-mid { justify-content: flex-start; padding: 26px var(--sp-6) var(--sp-2); align-items: stretch; gap: var(--sp-3); }
+.login .lock-mid { justify-content: flex-start; padding: var(--sp-6) var(--sp-6) var(--sp-2); align-items: stretch; gap: var(--sp-3); }
 .login h2 { font-size: var(--fs-title); margin: 0 0 var(--sp-1); color: var(--c-text); }
-.login p { margin: 0; color: var(--c-text-2); font-size: var(--fs-callout); line-height: 1.5; }
+.login p { margin: 0; color: var(--c-text-2); font-size: var(--fs-callout); line-height: var(--lh-body); }
+.login p.login-hint { font-size: var(--fs-caption); }
+.login .seg button { min-height: var(--touch); }
 .btn.google { background: var(--c-surface); color: var(--c-text); border: 1.5px solid var(--c-line-strong); }
 .btn.google svg { width: 20px; height: 20px; }
 .login .field { background: var(--c-bg); }
@@ -535,8 +542,8 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .sync-ind.err .dot { background: var(--c-sync-err); }
 
 /* ---------- Alertas (login e telas): mesmo padrão ---------- */
-.login-alert { background: var(--c-danger-soft); border: 1px solid var(--c-danger-line); color: var(--c-danger-ink); border-radius: var(--r-md); padding: var(--sp-2) var(--sp-3); font-size: var(--fs-callout); line-height: var(--lh-body); }
+.login-alert { position: sticky; top: var(--sp-2); z-index: 1; background: var(--c-danger-soft); border: 1px solid var(--c-danger-line); border-left: 4px solid var(--c-danger); color: var(--c-danger-ink); border-radius: var(--r-md); padding: var(--sp-3); box-shadow: var(--sh-1); font-size: var(--fs-callout); line-height: var(--lh-body); }
 .login-alert .code { font-family: var(--font-mono); font-size: var(--fs-caption); margin-top: var(--sp-1); opacity: .85; }
 .login-log { font-size: var(--fs-caption); color: var(--c-text-2); }
 .login-log summary { cursor: pointer; min-height: var(--touch); display: flex; align-items: center; }
-.login-log pre { white-space: pre-wrap; word-break: break-word; font-size: var(--fs-micro); max-height: 180px; overflow: auto; background: var(--c-bg); padding: var(--sp-2); border-radius: var(--r-xs); margin: 6px 0 0; }
+.login-log pre { white-space: pre-wrap; word-break: break-word; font-size: var(--fs-micro); max-height: 180px; overflow: auto; background: var(--c-bg); padding: var(--sp-2); border-radius: var(--r-xs); margin: var(--sp-2) 0 0; }

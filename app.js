@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '35 · design: calendário, contas mensais e menu';
+const APP_VERSION = '36 · design: login e PIN';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================

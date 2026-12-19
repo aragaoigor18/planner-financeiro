@@ -202,10 +202,10 @@ const PIN_LEN = 6;
 function createPinHtml() {
   if (pc.stage === 'bio') return `<div class="lock-top"><div class="lock-brand">${ic('lock')}<span>Planner</span></div>
       <div class="lock-user"><div class="avatar">${ic('faceid')}</div><div><div class="lock-name">Entrar com Face ID?</div><div class="lock-sub">Mais rápido que digitar o PIN</div></div></div></div>
-    <div class="lock-mid" style="padding:26px 24px;align-items:stretch;justify-content:flex-start;gap:12px">
-      <p class="small" style="font-size:14px;line-height:1.5;margin:0">Use Face ID (iPhone) ou Touch ID (Mac) para abrir o app. O PIN continua valendo como reserva.</p>
-      <button class="btn primary" style="flex:none" data-lkc="bio-yes">Ativar Face ID / Touch ID</button>
-      <button class="btn ghost" style="flex:none" data-lkc="bio-no">Agora não</button>
+    <div class="lock-mid lock-form">
+      <p class="lock-text">Use Face ID (iPhone) ou Touch ID (Mac) para abrir o app. O PIN continua valendo como reserva.</p>
+      <button class="btn primary" data-lkc="bio-yes">Ativar Face ID / Touch ID</button>
+      <button class="btn ghost" data-lkc="bio-no">Agora não</button>
     </div>`;
   const cur = pc.stage === 'a' ? pc.a : pc.b;
   const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', 'del'];
@@ -213,7 +213,7 @@ function createPinHtml() {
       <div class="lock-user"><div class="avatar">${ic('lock')}</div><div><div class="lock-name">${pc.stage === 'a' ? 'Crie seu PIN' : 'Repita o PIN'}</div><div class="lock-sub">${pc.stage === 'a' ? `${PIN_LEN} números para abrir o app neste aparelho` : 'Para confirmar'}</div></div></div></div>
     <div class="lock-mid"><div class="lock-dots" id="pc-dots">${Array.from({ length: PIN_LEN }, (_, i) => `<i class="${i < cur.length ? 'on' : ''}"></i>`).join('')}</div><div class="lock-msg" id="pc-msg">${pc.msg || ''}</div></div>
     <div class="lock-pad">${keys.map(k => k === '' ? '<span></span>' : k === 'del' ? `<button data-lkc="del" aria-label="Apagar">${ic('backspace')}</button>` : `<button data-lkc="${k}">${k}</button>`).join('')}</div>
-    <p class="small" style="text-align:center;margin:0 24px calc(env(safe-area-inset-bottom) + 18px);line-height:1.5">Não existe recuperação de PIN. Se esquecer, é só sair e entrar de novo com a sua conta.</p>`;
+    <p class="lock-foot">Não existe recuperação de PIN. Se esquecer, é só sair e entrar de novo com a sua conta.</p>`;
 }
 function createPinScreen(onOk) {
   ui.gate = true; Object.assign(pc, { a: '', b: '', stage: 'a', onOk, msg: '' });

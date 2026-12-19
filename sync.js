@@ -393,29 +393,29 @@ function authGate(go) {
 }
 function loginHtml() {
   const top = `<div class="lock-top"><div class="lock-brand">${ic('lock')}<span>Planner</span></div>
-    <div class="lock-user"><div class="avatar">${state.profile.photo && PHOTO_RE.test(state.profile.photo) ? `<span class="avatar" style="width:48px;height:48px;background-image:url(${state.profile.photo})"></span>` : ic('user')}</div><div><div class="lock-name">${lg.step === 'gpass' ? 'Quase lá' : 'Bem-vindo'}</div><div class="lock-sub">${lg.step === 'gpass' ? esc(lg.g.email) : 'Seu planner financeiro no Mac e no iPhone'}</div></div></div></div>`;
+    <div class="lock-user"><div class="avatar">${state.profile.photo && PHOTO_RE.test(state.profile.photo) ? `<span class="avatar" style="background-image:url(${state.profile.photo})"></span>` : ic('user')}</div><div><div class="lock-name">${lg.step === 'gpass' ? 'Quase lá' : 'Bem-vindo'}</div><div class="lock-sub">${lg.step === 'gpass' ? esc(lg.g.email) : 'Seu planner financeiro no Mac e no iPhone'}</div></div></div></div>`;
   if (lg.step === 'gpass') return top + `<form class="lock-mid" data-loginform="gpass">
       <div class="login-alert" id="login-alert" hidden></div>
       <h2>Senha do planner</h2>
       <p>Ela criptografa os seus dados. Use a <b>mesma senha em todos os aparelhos</b>. Primeira vez? Crie uma agora e anote: ela não pode ser recuperada.</p>
       ${field('Senha do planner (mínimo 8 caracteres)', `<input name="pass" type="password" minlength="8" autocomplete="current-password" required>`)}
-      <button class="btn primary" style="flex:none">Continuar</button>
-      <button type="button" class="btn ghost" style="flex:none" data-login="back">Voltar</button>
+      <button class="btn primary">Continuar</button>
+      <button type="button" class="btn ghost" data-login="back">Voltar</button>
       <div class="msg" id="login-msg"></div></form>`;
   const up = lg.mode === 'up';
   return top + `<form class="lock-mid" data-loginform="${up ? 'signup' : 'email'}">
       <div class="login-alert" id="login-alert" hidden></div>
-      <div class="seg" style="margin-bottom:4px"><button type="button" class="${up ? '' : 'on'}" data-login="mode-in">Entrar</button><button type="button" class="${up ? 'on' : ''}" data-login="mode-up">Criar conta</button></div>
+      <div class="seg"><button type="button" class="${up ? '' : 'on'}" data-login="mode-in">Entrar</button><button type="button" class="${up ? 'on' : ''}" data-login="mode-up">Criar conta</button></div>
       <p>${up ? 'Primeira vez? Crie a conta uma vez só e use a mesma no Mac e no iPhone.' : 'Use a mesma conta no Mac e no iPhone para ver tudo igual nos dois.'}</p>
-      <button type="button" class="btn google" style="flex:none" data-login="google">${ic('google')} ${lg.alert ? 'Tentar de novo com Google' : 'Continuar com Google'}</button>
-      <button type="button" class="btn ghost" style="flex:none" id="login-cancel" data-login="cancel" hidden>Cancelar</button>
+      <button type="button" class="btn google" data-login="google">${ic('google')} ${lg.alert ? 'Tentar de novo com Google' : 'Continuar com Google'}</button>
+      <button type="button" class="btn ghost" id="login-cancel" data-login="cancel" hidden>Cancelar</button>
       <div class="or">ou com e-mail</div>
       ${field('E-mail', `<input name="email" type="email" autocomplete="username" required>`)}
       ${field('Senha do planner (mínimo 8 caracteres)', `<input name="pass" type="password" minlength="8" autocomplete="${up ? 'new-password' : 'current-password'}" required>`)}
-      ${up ? field('Repita a senha', `<input name="pass2" type="password" minlength="8" autocomplete="new-password" required>`) + '<p class="small" style="font-size:12px;line-height:1.5"><b>Anote a senha:</b> ela criptografa seus dados e não pode ser recuperada.</p>' : ''}
-      <button class="btn primary" style="flex:none">${up ? 'Criar conta' : 'Entrar com e-mail'}</button>
+      ${up ? field('Repita a senha', `<input name="pass2" type="password" minlength="8" autocomplete="new-password" required>`) + '<p class="login-hint"><b>Anote a senha:</b> ela criptografa seus dados e não pode ser recuperada.</p>' : ''}
+      <button class="btn primary">${up ? 'Criar conta' : 'Entrar com e-mail'}</button>
       <div class="msg" id="login-msg"></div>
-      <details class="login-log"><summary>Diagnóstico do login</summary><pre id="login-log">${esc(loginLogText())}</pre><button type="button" class="btn ghost" style="flex:none;margin-top:6px" data-login="copylog">Copiar diagnóstico</button></details></form>`;
+      <details class="login-log"><summary>Diagnóstico do login</summary><pre id="login-log">${esc(loginLogText())}</pre><button type="button" class="btn ghost mt-2" data-login="copylog">Copiar diagnóstico</button></details></form>`;
 }
 function showLogin(onOk) {
   ui.gate = true; lg.onOk = onOk; lg.step = 'start'; lg.g = null; lg.alert = null;
