@@ -1,6 +1,6 @@
 // Network-first: sempre tenta a versão mais nova; sem internet, usa o cache.
 // O HTML pede os arquivos com ?v=N: o cache guarda pela URL sem a query e a busca ignora a query (ignoreSearch).
-const CACHE = 'planner-v30';
+const CACHE = 'planner-v31';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'banks.js', 'extras.js', 'lock.js', 'sync.js', 'manifest.webmanifest',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png',
   // bibliotecas locais: importar extrato/fatura (PDF, Excel) e login com Google funcionam também sem internet

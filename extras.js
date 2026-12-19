@@ -155,29 +155,31 @@ function viewRides() {
   const list = ridesOf(ym), tot = round2(list.reduce((s, r) => s + r.amount, 0));
   const by = k => { const m = {}; for (const r of list) m[r[k] || ''] = round2((m[r[k] || ''] || 0) + r.amount); return m; };
   const who = by('who'), app = by('app'), rc = rideCard();
-  const bar = (label, v) => `<div class="row" style="margin-top:10px"><span class="grow small">${label}</span><b>${money(v || 0)}</b></div><div class="bar"><i style="width:${tot ? (v || 0) / tot * 100 : 0}%"></i></div>`;
+  const split = (label, v) => `<div class="type-row"><span class="grow"><span class="row"><span class="grow">${label}</span><b>${money(v || 0)}</b></span><span class="meter"><i style="width:${tot ? (v || 0) / tot * 100 : 0}%"></i></span></span></div>`;
   const groups = {}; for (const r of list) (groups[r.date] ||= []).push(r);
+  const pending = list.filter(r => !r.who).length;
   return `${pageTitle('Corridas Uber e 99', 'menu')}
-  <div class="wrap"><div class="cols"><div>
-    ${card(`<div class="monthnav"><button class="icon-btn" data-action="ride-prev">${ic('left')}</button><h2>${monthYear(ym)}</h2><button class="icon-btn" data-action="ride-next">${ic('right')}</button></div>
-      <div class="label">${list.length} corrida${list.length === 1 ? '' : 's'} no mês</div><div class="big">${money(tot)}</div>
-      ${bar(esc(whoLabel('eu')), who.eu)}${bar(esc(ridePartner()), who.esposa)}${who[''] ? bar('Sem dono definido', who['']) : ''}
+  <div class="wrap rides-page"><div class="cols"><div>
+    ${pending ? `<button class="alert-strip warn" data-action="ride-open" data-id="${list.find(r => !r.who).id}" data-src="${list.find(r => !r.who).src}">${ic('people')}<span class="grow"><b>${pending} corrida${pending > 1 ? 's' : ''} sem dono</b> · toque para dizer de quem foi</span>${ic('right', 'chev')}</button>` : ''}
+    ${card(`<div class="monthnav month-pill"><button class="icon-btn" data-action="ride-prev" aria-label="Mês anterior">${ic('left')}</button><h2>${monthYear(ym)}</h2><button class="icon-btn" data-action="ride-next" aria-label="Próximo mês">${ic('right')}</button></div>
+      <div class="sum-lbl">${list.length} corrida${list.length === 1 ? '' : 's'} no mês</div><div class="sum-value">${money(tot)}</div>
+      ${split(esc(whoLabel('eu')), who.eu)}${split(esc(ridePartner()), who.esposa)}${who[''] ? split('Sem dono definido', who['']) : ''}
       <div class="sep"></div>
-      <div class="row"><span class="grow small">Uber</span><b>${money(app.uber || 0)}</b></div>
-      <div class="row" style="margin-top:6px"><span class="grow small">99</span><b>${money(app['99'] || 0)}</b></div>`)}
-    <div class="btns" style="margin-top:0"><button class="btn primary" data-action="ride-new">+ Registrar corrida</button></div>
-    <div class="section-title">Ajustes</div>
-    ${card(`${linkRow('card', 'Cartão das corridas', rc ? esc(rc.name) : 'Escolher', 'ride-cfg')}
-      ${linkRow('people', 'Nome da outra pessoa', esc(ridePartner()), 'ride-cfg')}
-      ${linkRow('phone', 'Registrar sozinho pelo iPhone', '', 'ride-help')}`)}
+      <div class="kv"><span class="grow">Uber</span><b>${money(app.uber || 0)}</b></div>
+      <div class="kv"><span class="grow">99</span><b>${money(app['99'] || 0)}</b></div>`)}
+    <div class="btns btns-flush"><button class="btn primary" data-action="ride-new">+ Registrar corrida</button></div>
   </div><div>
-    <div class="section-title" style="margin-top:14px">Corridas</div>
-    ${card(list.length ? Object.entries(groups).map(([d, rs]) => `<div class="small strong" style="color:var(--text);margin-top:8px">${dayLabel(d)}</div>${rs.map(r => `
+    <div class="section-title">Corridas</div>
+    ${card(list.length ? Object.entries(groups).map(([d, rs]) => `<div class="day-head"><span class="grow">${dayLabel(d)}</span><span>${money(round2(rs.reduce((s, r) => s + r.amount, 0)))}</span></div>${rs.map(r => `
       <button class="item" data-action="ride-open" data-id="${r.id}" data-src="${r.src}">
         <div class="ic">${ic('car')}</div>
         <div class="grow"><div class="t">${r.app === '99' ? '99' : 'Uber'} · ${esc(whoLabel(r.who))}</div><div class="s">${r.src === 'imp' ? 'Da fatura importada' : 'Lançada no app'}${r.who ? '' : ' · <span class="badge soon">toque para dizer quem</span>'}</div></div>
         <div class="v">${money(r.amount)}</div></button>`).join('')}`).join('')
-      : `<div class="empty">Nenhuma corrida em ${monthLabel(ym)}. Registre aqui ou importe a fatura do cartão${rc ? ' ' + esc(rc.name) : ''}: as corridas Uber e 99 aparecem sozinhas.</div>`)}
+      : emptyState('car', `Nenhuma corrida em ${monthLabel(ym)}`, `Registre aqui ou importe a fatura do cartão${rc ? ' ' + esc(rc.name) : ''}: as corridas Uber e 99 aparecem sozinhas.`))}
+    <div class="section-title">Ajustes</div>
+    ${card(`${linkRow('card', 'Cartão das corridas', rc ? esc(rc.name) : 'Escolher', 'ride-cfg')}
+      ${linkRow('people', 'Nome da outra pessoa', esc(ridePartner()), 'ride-cfg')}
+      ${linkRow('phone', 'Registrar sozinho pelo iPhone', '', 'ride-help')}`)}
   </div></div></div>`;
 }
 function formRide(r = {}) {

@@ -359,6 +359,14 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .section-title.is-late { color: var(--c-danger); }
 .section-title.is-late .count { background: var(--c-danger-soft); color: var(--c-danger); }
 
+/* Mês em pílula dentro de um cartão (Corridas e próximas telas) */
+.month-pill { background: var(--c-surface-2); border-radius: var(--r-pill); padding: 0 var(--sp-1); margin: 0 0 var(--sp-3); }
+.month-pill h2 { font-size: var(--fs-body); font-weight: var(--fw-semibold); }
+.month-pill h2::first-letter { text-transform: uppercase; }
+.alert-strip.warn { background: var(--c-warn-soft); color: var(--c-text); }
+.alert-strip.warn svg.i { color: var(--c-warn); }
+.rides-page .alert-strip { margin-top: 0; margin-bottom: var(--sp-3); }
+
 /* ---------- Mac ---------- */
 @media (min-width: 900px) {
   .tabbar { top: 0; bottom: 0; right: auto; width: 96px; flex-direction: column; justify-content: flex-start; gap: var(--sp-2); padding: var(--sp-6) 0; border-top: 0; border-right: 1px solid var(--c-line); }
