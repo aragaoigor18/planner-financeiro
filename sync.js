@@ -403,7 +403,7 @@ function loginHtml() {
       ${up ? field('Repita a senha', `<input name="pass2" type="password" minlength="8" autocomplete="new-password" required>`) + '<p class="small" style="font-size:12px;line-height:1.5"><b>Anote a senha:</b> ela criptografa seus dados e não pode ser recuperada.</p>' : ''}
       <button class="btn primary" style="flex:none">${up ? 'Criar conta' : 'Entrar com e-mail'}</button>
       <div class="msg" id="login-msg"></div>
-      <details class="login-log"><summary>Diagnóstico do login</summary><pre id="login-log">${esc(loginLogText())}</pre></details></form>`;
+      <details class="login-log"><summary>Diagnóstico do login</summary><pre id="login-log">${esc(loginLogText())}</pre><button type="button" class="btn ghost" style="flex:none;margin-top:6px" data-login="copylog">Copiar diagnóstico</button></details></form>`;
 }
 function showLogin(onOk) {
   ui.gate = true; lg.onOk = onOk; lg.step = 'start'; lg.g = null; lg.alert = null;
@@ -417,7 +417,7 @@ function showLogin(onOk) {
 const paintLogin = () => { const el = $('#login'); if (!el) return; el.innerHTML = loginHtml(); if (lg.alert) loginAlert(lg.alert.msg, lg.alert.code); };
 const loginMsg = (m, bad) => { const el = $('#login-msg'); if (el) el.innerHTML = bad ? `<span class="neg">${esc(m)}</span>` : esc(m); };
 function loginDone(remote) {
-  sessionStorage.removeItem(GPASS_KEY); sessionStorage.removeItem(LGLOG_KEY);
+  sessionStorage.removeItem(GPASS_KEY); localStorage.removeItem(REDIR_KEY); logLogin('login concluído');
   if (GAUTH.auth) GAUTH.auth.signOut().catch(() => {}); // a sessão fica com o app (tokens próprios), não com o SDK
   const el = $('#login'); if (el) el.remove();
   ui.gate = false;
@@ -483,14 +483,16 @@ function loadScript(src) {
 const GAUTH = { auth: null, loading: null };
 const authHost = () => /\.(web\.app|firebaseapp\.com)$/.test(location.hostname) ? location.host : DEFAULT_FB.projectId + '.firebaseapp.com';
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-const GPASS_KEY = 'planner.gpass', LGLOG_KEY = 'planner.loginlog';
+// O diagnóstico do login fica no localStorage (sobrevive a fechar o app e a um loop de login), últimas 60 linhas
+const GPASS_KEY = 'planner.gpass', LGLOG_KEY = 'planner.loginlog', REDIR_KEY = 'planner.gredirect';
 function logLogin(m) {
-  const l = (() => { try { return JSON.parse(sessionStorage.getItem(LGLOG_KEY)) || []; } catch { return []; } })();
-  l.push(new Date().toLocaleTimeString('pt-BR') + ' ' + m); while (l.length > 40) l.shift();
-  sessionStorage.setItem(LGLOG_KEY, JSON.stringify(l));
+  const l = (() => { try { return JSON.parse(localStorage.getItem(LGLOG_KEY)) || []; } catch { return []; } })();
+  const d = new Date();
+  l.push(`${d.toLocaleDateString('pt-BR').slice(0, 5)} ${d.toLocaleTimeString('pt-BR')} ${m}`); while (l.length > 60) l.shift();
+  localStorage.setItem(LGLOG_KEY, JSON.stringify(l));
   const el = $('#login-log'); if (el) el.textContent = l.join('\n');
 }
-const loginLogText = () => { try { return (JSON.parse(sessionStorage.getItem(LGLOG_KEY)) || []).join('\n'); } catch { return ''; } };
+const loginLogText = () => { try { return (JSON.parse(localStorage.getItem(LGLOG_KEY)) || []).join('\n'); } catch { return ''; } };
 function fbCompat() {
   if (GAUTH.auth) return Promise.resolve(GAUTH.auth);
   return GAUTH.loading ||= (async () => {
@@ -513,9 +515,11 @@ function setGoogleBusy(on) {
   const c = $('#login-cancel'); if (c) c.hidden = !on;
 }
 function googleRedirect(auth) {
-  logLogin('indo para o Google por redirecionamento');
-  loginMsg('Indo para o Google…');
-  return auth.signInWithRedirect(googleProvider()).catch(loginFail);
+  logLogin(`indo para o Google por redirecionamento (domínio ${authHost()})`);
+  localStorage.setItem(REDIR_KEY, String(Date.now())); // na volta: se não vier conta nenhuma, avisa (não volta mudo)
+  setGoogleBusy(true); loginMsg('Indo para o Google…');
+  lg.cancel = () => { localStorage.removeItem(REDIR_KEY); setGoogleBusy(false); loginMsg(''); loginAlert('Login com Google cancelado. Nada foi alterado.', 'planner/cancelado'); };
+  return auth.signInWithRedirect(googleProvider()).catch(e => { localStorage.removeItem(REDIR_KEY); lg.cancel = null; loginFail(e); });
 }
 // Chamado direto do toque: nada de await antes do signInWithPopup
 function startGoogle() {
@@ -591,16 +595,36 @@ document.addEventListener('click', e => {
   if (b.dataset.login === 'back') { lg.step = 'start'; lg.g = null; sessionStorage.removeItem(GPASS_KEY); if (GAUTH.auth) GAUTH.auth.signOut().catch(() => {}); return paintLogin(); }
   if (b.dataset.login === 'mode-in' || b.dataset.login === 'mode-up') { lg.mode = b.dataset.login === 'mode-up' ? 'up' : 'in'; return paintLogin(); }
   if (b.dataset.login === 'cancel') { logLogin('cancelado pelo usuário'); return lg.cancel && lg.cancel(); }
+  if (b.dataset.login === 'copylog') { const t = `Planner ${APP_VERSION} · ${location.host} · ${isStandalone() ? 'app instalado' : 'navegador'} · ${navigator.userAgent}\n` + loginLogText(); return navigator.clipboard ? navigator.clipboard.writeText(t).then(() => toast('Diagnóstico copiado'), () => toast('Não deu para copiar: segure o texto e copie')) : null; }
   if (b.dataset.login === 'google') startGoogle(); // síncrono: o popup sai dentro do toque
 }, true);
 // Na abertura, sem conta conectada: sempre confere se está voltando de um redirecionamento do Google
 // (sem depender de marcador), e pré-carrega o SDK para o toque abrir o popup na hora.
-document.addEventListener('DOMContentLoaded', () => {
+function checkRedirectReturn() {
   const c = syncCfg(); if (c && c.uid) return;
-  fbCompat().then(auth => auth.getRedirectResult()).then(r => {
-    if (r && r.user) { logLogin('voltou do redirecionamento: ' + r.user.email); if ($('#login')) return googleUser(r.user); }
-  }).catch(e => { if (!/no-auth-event|null-user/.test(e.code || '')) loginFail(e); });
-});
+  const mark = +localStorage.getItem(REDIR_KEY) || 0, fresh = mark && Date.now() - mark < 15 * 60e3;
+  if (mark) logLogin(`abriu com marca de redirecionamento de ${Math.round((Date.now() - mark) / 1000)} s atrás`);
+  const empty = why => {
+    localStorage.removeItem(REDIR_KEY);
+    if (!fresh) return;
+    logLogin('retorno do Google veio vazio (' + why + ') · domínio ' + authHost() + ' · ' + (isStandalone() ? 'app instalado' : 'navegador'));
+    loginAlert('O Google voltou sem confirmar a conta. No app instalado pelo endereço antigo isso é esperado: use o app do endereço planner-sync-f5219.web.app. Toque em "Diagnóstico do login" para copiar os detalhes.', 'planner/retorno-vazio');
+  };
+  fbCompat().then(auth => auth.getRedirectResult().then(r => {
+    setGoogleBusy(false); loginMsg('');
+    if (r && r.user) { localStorage.removeItem(REDIR_KEY); logLogin('voltou do redirecionamento: ' + r.user.email); if ($('#login')) return googleUser(r.user); return; }
+    if (auth.currentUser) { localStorage.removeItem(REDIR_KEY); logLogin('sessão do Google já ativa: ' + auth.currentUser.email); if ($('#login')) return googleUser(auth.currentUser); return; }
+    empty('sem resultado');
+  })).catch(e => {
+    setGoogleBusy(false); loginMsg('');
+    if (/no-auth-event|null-user/.test(e.code || '')) return empty(e.code);
+    localStorage.removeItem(REDIR_KEY); loginFail(e);
+  });
+}
+// Na abertura, sem conta conectada: sempre confere se está voltando do Google (com ou sem marca)
+document.addEventListener('DOMContentLoaded', checkRedirectReturn);
+// iOS às vezes devolve a página do cache de navegação (sem recarregar): limpa "Indo para o Google…" e confere de novo
+window.addEventListener('pageshow', e => { if (e.persisted && $('#login')) { setGoogleBusy(false); loginMsg(''); checkRedirectReturn(); } });
 
 // ================= Backup em arquivo (criptografado) =================
 // O arquivo vai criptografado com a mesma chave da sincronização (PBKDF2 da senha do planner + e-mail):
