@@ -5,6 +5,7 @@
       "firebase.json",
       ".firebaserc",
       "firestore.rules",
+      "firestore.rules.anterior",
       ".git",
       ".git/**",
       "**/.git/**",
@@ -31,5 +32,8 @@
         ]
       }
     ]
+  },
+  "firestore": {
+    "rules": "firestore.rules"
   }
 }
