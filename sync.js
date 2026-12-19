@@ -3,7 +3,10 @@
    - Os dados são compactados e criptografados (AES-GCM 256) NO APARELHO antes de sair.
    - A chave vem da senha de sincronização (PBKDF2). O Firebase só recebe uma senha de login DERIVADA,
      da qual não dá para chegar à chave: nem o Google consegue ler os dados.
-   - Usa só as APIs REST (sem SDK). A configuração do Firebase fica só no aparelho, nunca no código público. */
+   - Usa as APIs REST (o SDK do Firebase só entra no login com Google, em cópia local em vendor/).
+   - A configuração do projeto (DEFAULT_FB, abaixo) fica no código de propósito: ela só identifica o projeto e é
+     pública por natureza. A proteção vem das regras do Firestore (firestore.rules, neste repositório: cada conta só
+     acessa a própria pasta) e da criptografia com a senha do planner, que nunca sai do aparelho. */
 
 const SYNC_KEY = 'planner.sync';
 const CHUNK = 600000; // caracteres por documento (limite do Firestore é 1 MiB)
@@ -103,9 +106,11 @@ async function pushRemote(c, rev) {
 }
 
 // ---------- Junção (quando os dois aparelhos mudaram) ----------
+// União por id/chave; depois as lápides (state.tomb) dos dois lados tiram o que foi apagado em qualquer um deles.
 function mergeStates(local, remote) {
   const out = Object.assign(blank(), remote);
   for (const k of Object.keys(out)) {
+    if (k === 'tomb') continue;
     const L = local[k], R = remote[k];
     if (Array.isArray(R) && Array.isArray(L)) {
       const byId = new Map(R.map(x => [x && x.id, x]));
@@ -114,6 +119,15 @@ function mergeStates(local, remote) {
     } else if (R && L && typeof R === 'object' && typeof L === 'object' && !Array.isArray(R) && k !== 'profile') {
       out[k] = Object.assign({}, R, L);
     } else if (L !== undefined) out[k] = L;
+  }
+  const tomb = Object.assign({}, remote.tomb || {});
+  for (const [k, v] of Object.entries(local.tomb || {})) if (!(k in tomb) || Math.abs(v) > Math.abs(tomb[k])) tomb[k] = v;
+  out.tomb = tomb;
+  const dead = {};
+  for (const [k, v] of Object.entries(tomb)) { if (!(v > 0)) continue; const i = k.indexOf('|'); (dead[k.slice(0, i)] ||= new Set()).add(k.slice(i + 1)); }
+  for (const [coll, ids] of Object.entries(dead)) {
+    if (Array.isArray(out[coll])) out[coll] = out[coll].filter(x => !(x && ids.has(x.id)));
+    else if (out[coll] && typeof out[coll] === 'object') { out[coll] = { ...out[coll] }; for (const id of ids) delete out[coll][id]; }
   }
   return out;
 }
@@ -180,69 +194,6 @@ function paintSync() { const slot = $('#sync-slot'); if (slot) slot.innerHTML = 
 // Projeto Firebase do app. Esta configuração é pública por natureza (identifica o projeto);
 // a proteção vem das regras (cada conta só acessa a própria pasta) e da criptografia com a sua senha.
 const DEFAULT_FB = { apiKey: 'AIzaSyBrtyaYUwxQO3R68x7bwpu7ljJ91zPaDpI', projectId: 'planner-sync-f5219' };
-function syncSetupSheet() {
-  openSheet(`${sheetHead('Sincronização')}
-    <form data-syncform="1">
-      <p class="small" style="line-height:1.5;margin:0 2px 12px">Seus dados vão criptografados para a nuvem e chegam sozinhos no outro aparelho.</p>
-      ${field('E-mail (pode ser o seu Gmail)', `<input name="email" type="email" autocomplete="username" required>`)}
-      ${field('Senha de sincronização (mínimo 8 caracteres)', `<input name="pass" type="password" minlength="8" autocomplete="new-password" required>`)}
-      <p class="small" style="margin:0 2px 12px;line-height:1.5">Use a <b>mesma senha</b> no Mac e no iPhone. Ela criptografa seus dados e <b>não pode ser recuperada</b>: anote num lugar seguro.</p>
-      <details style="margin:0 2px 12px"><summary class="small">Avançado: usar outro projeto Firebase</summary>
-        ${field('Configuração do Firebase (opcional)', `<textarea name="cfg" rows="4" placeholder='const firebaseConfig = { apiKey: "...", projectId: "...", ... }' style="font-family:ui-monospace,monospace;font-size:12px"></textarea>`)}
-      </details>
-      <div class="btns"><button class="btn primary">Ativar sincronização</button></div>
-      <div id="sync-msg" class="small" style="margin-top:10px"></div>
-    </form>`);
-}
-function parseFbConfig(txt) {
-  // tolera aspas curvas (Notas/iPhone), espaços e caracteres invisíveis
-  const t = String(txt).normalize('NFKC').replace(/[\u200B-\u200D\uFEFF\u00A0]/g, ' ');
-  const k = /AIza[0-9A-Za-z_-]{35}/.exec(t);
-  const p = /projectId\W+([a-z0-9-]{4,})/i.exec(t);
-  const apiKey = k && k[0], projectId = p && p[1].toLowerCase();
-  if (!apiKey || !projectId) throw new Error('Não achei apiKey e projectId no texto colado.');
-  return { apiKey, projectId };
-}
-document.addEventListener('submit', async e => {
-  const f = e.target.closest('[data-syncform]'); if (!f) return;
-  e.preventDefault(); e.stopImmediatePropagation();
-  const msg = $('#sync-msg'), btn = f.querySelector('button.primary');
-  const d = Object.fromEntries(new FormData(f));
-  try {
-    btn.disabled = true; msg.textContent = 'Conectando…';
-    const fb = (d.cfg || '').trim() ? parseFbConfig(d.cfg) : DEFAULT_FB, email = d.email.trim().toLowerCase();
-    const { encKey, authPass } = await deriveSecrets(email, d.pass);
-    let a, created = false;
-    try { a = await fbAuth(fb, 'signInWithPassword', email, authPass); }
-    catch (err) {
-      if (/EMAIL_NOT_FOUND|INVALID_LOGIN_CREDENTIALS/.test(err.code || '')) {
-        try { a = await fbAuth(fb, 'signUp', email, authPass); created = true; }
-        catch (e2) { throw /EMAIL_EXISTS/.test(e2.code || '') ? new Error('Senha de sincronização diferente da usada no outro aparelho.') : e2; }
-      } else throw err;
-    }
-    const c = { ...fb, email, encKey, uid: a.uid, idToken: a.idToken, refresh: a.refresh, exp: a.exp, rev: 0, dirty: false, device: /iphone|ipad/i.test(navigator.userAgent) ? 'iPhone' : 'Mac' };
-    saveSyncCfg(c);
-    msg.textContent = 'Verificando os dados na nuvem…';
-    const remote = await pullRemote(c);
-    if (remote) {
-      const hasLocal = state.entries.length || state.cards.length || state.accounts.length || state.tx.length || state.recurring.length;
-      state = hasLocal ? mergeStates(state, remote.data) : Object.assign(blank(), remote.data);
-      localStorage.setItem(STORE, JSON.stringify(state));
-      c.rev = remote.rev; c.dirty = !!hasLocal; saveSyncCfg(c);
-    } else { c.dirty = true; saveSyncCfg(c); }
-    await syncNow('setup');
-    if (sy.err) throw new Error(sy.err);
-    closeSheet(); render();
-    toast(remote ? 'Sincronizado com o outro aparelho ✓' : 'Sincronização ativada ✓');
-  } catch (err) {
-    console.error(err);
-    const m = err.code === 'OPERATION_NOT_ALLOWED' ? 'Ative o login por E-mail/senha no Firebase (Authentication → Sign-in method).'
-      : /API key not valid|API_KEY_INVALID/.test(err.message) ? 'apiKey inválida: confira a configuração colada (ela deve começar com AIza).'
-      : err.message;
-    if (!syncCfg() || !syncCfg().lastOk) saveSyncCfg(null);
-    msg.innerHTML = `<span class="neg">${esc(m)}</span>`; btn.disabled = false;
-  }
-}, true);
 document.addEventListener('click', e => {
   const a = e.target.closest('[data-action^="sync-"]'); if (!a) return;
   e.stopImmediatePropagation();
@@ -268,8 +219,9 @@ render = function () {
 // ================= Login (e-mail ou Google) =================
 // Conectado uma vez, o aparelho entra só com PIN ou Face ID (lock.js). Os dados continuam
 // criptografados com a "senha do planner", que só você sabe — nem com o login do Google dá para lê-los.
-const FB_SDK = 'https://www.gstatic.com/firebasejs/10.14.1/';
-const lg = { step: 'start', g: null, onOk: null };
+const FB_SDK = 'vendor/'; // Firebase 10.14.1 (compat) em cópia local, conferida por SRI
+const FB_SRI = { 'firebase-app-compat.js': 'sha384-ZaR6mWzmJtrRibZ1Vm7SoHFr8OXjyAuGAXalGDKqbxFT18oi/z+oZLIRFkpeNor1', 'firebase-auth-compat.js': 'sha384-I1LYojsZ5RM1cOda44Z2h42Qa6YfsQ1XkXxREnhp4ueYBR/4d1pG1K+NZM537Vsj' };
+const lg = { step: 'start', mode: 'in', g: null, onOk: null }; // mode: 'in' = Entrar, 'up' = Criar conta
 P.google = '<path fill="#4285F4" stroke="none" d="M21.6 12.2c0-.7-.1-1.4-.2-2H12v3.8h5.4a4.6 4.6 0 0 1-2 3v2.5h3.2c1.9-1.7 3-4.3 3-7.3Z"/><path fill="#34A853" stroke="none" d="M12 22c2.7 0 5-.9 6.6-2.4l-3.2-2.5c-.9.6-2 1-3.4 1-2.6 0-4.8-1.8-5.6-4.1H3.1v2.6A10 10 0 0 0 12 22Z"/><path fill="#FBBC05" stroke="none" d="M6.4 14c-.2-.6-.3-1.3-.3-2s.1-1.4.3-2V7.4H3.1a10 10 0 0 0 0 9.2L6.4 14Z"/><path fill="#EA4335" stroke="none" d="M12 6c1.5 0 2.8.5 3.8 1.5l2.8-2.8A10 10 0 0 0 3.1 7.4L6.4 10C7.2 7.7 9.4 6 12 6Z"/>';
 
 function authGate(go) {
@@ -279,7 +231,7 @@ function authGate(go) {
 }
 function loginHtml() {
   const top = `<div class="lock-top"><div class="lock-brand">${ic('lock')}<span>Planner</span></div>
-    <div class="lock-user"><div class="avatar">${state.profile.photo ? `<span class="avatar" style="width:48px;height:48px;background-image:url(${state.profile.photo})"></span>` : ic('user')}</div><div><div class="lock-name">${lg.step === 'gpass' ? 'Quase lá' : 'Bem-vindo'}</div><div class="lock-sub">${lg.step === 'gpass' ? esc(lg.g.email) : 'Seu planner financeiro no Mac e no iPhone'}</div></div></div></div>`;
+    <div class="lock-user"><div class="avatar">${state.profile.photo && PHOTO_RE.test(state.profile.photo) ? `<span class="avatar" style="width:48px;height:48px;background-image:url(${state.profile.photo})"></span>` : ic('user')}</div><div><div class="lock-name">${lg.step === 'gpass' ? 'Quase lá' : 'Bem-vindo'}</div><div class="lock-sub">${lg.step === 'gpass' ? esc(lg.g.email) : 'Seu planner financeiro no Mac e no iPhone'}</div></div></div></div>`;
   if (lg.step === 'gpass') return top + `<form class="lock-mid" data-loginform="gpass">
       <h2>Senha do planner</h2>
       <p>Ela criptografa os seus dados. Use a <b>mesma senha em todos os aparelhos</b>. Primeira vez? Crie uma agora e anote: ela não pode ser recuperada.</p>
@@ -287,15 +239,16 @@ function loginHtml() {
       <button class="btn primary" style="flex:none">Continuar</button>
       <button type="button" class="btn ghost" style="flex:none" data-login="back">Voltar</button>
       <div class="msg" id="login-msg"></div></form>`;
-  return top + `<form class="lock-mid" data-loginform="email">
-      <h2>Entrar</h2>
-      <p>Use a mesma conta no Mac e no iPhone para ver tudo igual nos dois.</p>
+  const up = lg.mode === 'up';
+  return top + `<form class="lock-mid" data-loginform="${up ? 'signup' : 'email'}">
+      <div class="seg" style="margin-bottom:4px"><button type="button" class="${up ? '' : 'on'}" data-login="mode-in">Entrar</button><button type="button" class="${up ? 'on' : ''}" data-login="mode-up">Criar conta</button></div>
+      <p>${up ? 'Primeira vez? Crie a conta uma vez só e use a mesma no Mac e no iPhone.' : 'Use a mesma conta no Mac e no iPhone para ver tudo igual nos dois.'}</p>
       <button type="button" class="btn google" style="flex:none" data-login="google">${ic('google')} Continuar com Google</button>
       <div class="or">ou com e-mail</div>
       ${field('E-mail', `<input name="email" type="email" autocomplete="username" required>`)}
-      ${field('Senha do planner (mínimo 8 caracteres)', `<input name="pass" type="password" minlength="8" autocomplete="current-password" required>`)}
-      <button class="btn primary" style="flex:none">Entrar com e-mail</button>
-      <p class="small" style="font-size:12px">Primeiro acesso? Digite seu e-mail e crie a senha: a conta é criada na hora. A senha criptografa seus dados e não pode ser recuperada — anote.</p>
+      ${field('Senha do planner (mínimo 8 caracteres)', `<input name="pass" type="password" minlength="8" autocomplete="${up ? 'new-password' : 'current-password'}" required>`)}
+      ${up ? field('Repita a senha', `<input name="pass2" type="password" minlength="8" autocomplete="new-password" required>`) + '<p class="small" style="font-size:12px;line-height:1.5"><b>Anote a senha:</b> ela criptografa seus dados e não pode ser recuperada.</p>' : ''}
+      <button class="btn primary" style="flex:none">${up ? 'Criar conta' : 'Entrar com e-mail'}</button>
       <div class="msg" id="login-msg"></div></form>`;
 }
 function showLogin(onOk) {
@@ -312,7 +265,7 @@ function loginDone(remote) {
   ui.gate = false;
   const cb = lg.onOk; lg.onOk = null;
   cb ? cb() : render();
-  toast(remote ? 'Conectado: seus dados chegaram ✓' : 'Conta criada ✓');
+  toast(remote ? 'Conectado: seus dados chegaram ✓' : 'Conta conectada ✓');
 }
 // Liga o aparelho à conta: baixa os dados da nuvem (confere a senha) e junta com o que já existe aqui
 async function connectAccount(c) {
@@ -334,20 +287,25 @@ async function connectAccount(c) {
   return remote;
 }
 const deviceName = () => /iphone|ipad/i.test(navigator.userAgent) ? 'iPhone' : 'Mac';
-async function loginEmail(email, pass) {
+// Entrar NUNCA cria conta: e-mail digitado errado não vira uma conta nova vazia. Criar conta é um passo à parte.
+async function loginEmail(email, pass, create) {
   email = email.trim().toLowerCase();
   const fb = DEFAULT_FB, { encKey, authPass } = await deriveSecrets(email, pass);
   let a;
-  try { a = await fbAuth(fb, 'signInWithPassword', email, authPass); }
-  catch (err) {
-    if (!/EMAIL_NOT_FOUND|INVALID_LOGIN_CREDENTIALS/.test(err.code || '')) throw err;
+  if (create) {
     try { a = await fbAuth(fb, 'signUp', email, authPass); }
-    catch (e2) { throw /EMAIL_EXISTS/.test(e2.code || '') ? new Error('Senha diferente da usada nos outros aparelhos — ou esta conta entra pelo Google.') : e2; }
+    catch (e) { throw /EMAIL_EXISTS/.test(e.code || '') ? new Error('Este e-mail já tem conta (por e-mail ou pelo Google). Toque em Entrar, ou use Continuar com Google se foi assim que você criou.') : e; }
+  } else {
+    try { a = await fbAuth(fb, 'signInWithPassword', email, authPass); }
+    catch (err) {
+      if (/EMAIL_NOT_FOUND|INVALID_LOGIN_CREDENTIALS|INVALID_PASSWORD/.test(err.code || '')) throw new Error('E-mail ou senha não conferem. Se a conta foi criada pelo Google, use Continuar com Google. Primeira vez? Toque em Criar conta.');
+      throw err;
+    }
   }
   return connectAccount({ ...fb, email, encKey, uid: a.uid, idToken: a.idToken, refresh: a.refresh, exp: a.exp, rev: 0, dirty: false, device: deviceName(), via: 'email' });
 }
 function loadScript(src) {
-  return new Promise((ok, err) => { if (document.querySelector(`script[src="${src}"]`)) return ok(); const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => err(new Error('Sem internet para carregar o login do Google.')); document.head.appendChild(s); });
+  return new Promise((ok, err) => { if (document.querySelector(`script[src="${src}"]`)) return ok(); const s = document.createElement('script'); s.src = src; const f = src.split('/').pop(); if (FB_SRI[f]) s.integrity = FB_SRI[f]; s.onload = ok; s.onerror = () => err(new Error('Sem internet para carregar o login do Google.')); document.head.appendChild(s); });
 }
 async function fbCompat() {
   await loadScript(FB_SDK + 'firebase-app-compat.js'); await loadScript(FB_SDK + 'firebase-auth-compat.js');
@@ -390,13 +348,15 @@ document.addEventListener('submit', async e => {
   e.preventDefault(); e.stopImmediatePropagation();
   const d = Object.fromEntries(new FormData(f)), btn = f.querySelector('button.primary');
   btn.disabled = true; loginMsg('Conectando…');
-  try { const remote = f.dataset.loginform === 'gpass' ? await loginGooglePass(d.pass) : await loginEmail(d.email, d.pass); loginDone(remote); }
+  if (f.dataset.loginform === 'signup' && d.pass !== d.pass2) { loginMsg('As duas senhas não são iguais.', true); btn.disabled = false; return; }
+  try { const remote = f.dataset.loginform === 'gpass' ? await loginGooglePass(d.pass) : await loginEmail(d.email, d.pass, f.dataset.loginform === 'signup'); loginDone(remote); }
   catch (err) { console.error(err); loginMsg(authErr(err), true); btn.disabled = false; }
 }, true);
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-login]'); if (!b) return;
   e.stopImmediatePropagation();
   if (b.dataset.login === 'back') { lg.step = 'start'; lg.g = null; return paintLogin(); }
+  if (b.dataset.login === 'mode-in' || b.dataset.login === 'mode-up') { lg.mode = b.dataset.login === 'mode-up' ? 'up' : 'in'; return paintLogin(); }
   try { b.disabled = true; await loginGoogle(); }
   catch (err) { console.error(err); loginMsg(authErr(err), true); }
   finally { b.disabled = false; }
@@ -408,6 +368,74 @@ document.addEventListener('DOMContentLoaded', async () => {
   try { const auth = await fbCompat(); const r = await auth.getRedirectResult(); if (r && r.user && $('#login')) await googleUser(r.user); }
   catch (err) { loginMsg(authErr(err), true); }
 });
+
+// ================= Backup em arquivo (criptografado) =================
+// O arquivo vai criptografado com a mesma chave da sincronização (PBKDF2 da senha do planner + e-mail):
+// para abrir, basta a senha do planner. Backups antigos (JSON aberto) continuam podendo ser restaurados.
+async function exportBackup() {
+  const c = syncCfg();
+  if (!c || !c.encKey || !c.email) return alert('Entre na sua conta para gerar o backup criptografado.');
+  const data = await encryptState(state, c.encKey);
+  download(`planner-backup-${todayStr()}.planner.json`, JSON.stringify({ format: 'planner-backup', v: 1, email: c.email, at: new Date().toISOString(), data }), 'application/json');
+  toast('Backup criptografado gerado');
+}
+// Validação de schema: só entram campos conhecidos, com os tipos certos (backup corrompido ou adulterado é recusado)
+const isObj = x => x && typeof x === 'object' && !Array.isArray(x);
+const isDate = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
+const isYm = s => typeof s === 'string' && /^\d{4}-\d{2}$/.test(s);
+const finite = n => typeof n === 'number' && isFinite(n);
+function validateBackup(d) {
+  if (!isObj(d)) throw new Error('o arquivo não contém dados do planner');
+  const out = blank(), bad = what => { throw new Error('campo inválido: ' + what); };
+  const arr = (k, check) => { if (d[k] == null) return; if (!Array.isArray(d[k])) bad(k); d[k].forEach((x, i) => { if (!isObj(x) || typeof x.id !== 'string' || !x.id) bad(`${k}[${i}].id`); check(x, `${k}[${i}]`); }); out[k] = d[k]; };
+  const num = (x, f, w, opt) => { if (x[f] == null && opt) return; if (!finite(x[f])) bad(`${w}.${f}`); };
+  const date = (x, f, w, opt) => { if (x[f] == null && opt) return; if (!isDate(x[f])) bad(`${w}.${f}`); };
+  arr('cards', (x, w) => { num(x, 'closingDay', w); num(x, 'dueDay', w); num(x, 'limit', w, 1); });
+  arr('recurring', (x, w) => { num(x, 'amount', w); num(x, 'day', w); if (x.start != null && !isYm(x.start)) bad(w + '.start'); if (x.end != null && !isYm(x.end)) bad(w + '.end'); });
+  arr('entries', (x, w) => { num(x, 'amount', w); date(x, 'date', w); });
+  arr('accounts', (x, w) => num(x, 'balance', w, 1));
+  arr('tx', (x, w) => { num(x, 'amount', w); date(x, 'date', w); });
+  arr('cardTx', (x, w) => { num(x, 'amount', w); date(x, 'date', w); if (!isYm(x.ym)) bad(w + '.ym'); });
+  for (const k of ['paid', 'paidAdj', 'overrides', 'invoices', 'skipInv', 'rideWho', 'rideCfg', 'catMemory', 'tomb']) if (d[k] != null) { if (!isObj(d[k])) bad(k); out[k] = d[k]; }
+  for (const v of Object.values(out.overrides)) if (!finite(v)) bad('overrides');
+  if (d.profile != null) {
+    if (!isObj(d.profile)) bad('profile');
+    out.profile = { name: String(d.profile.name || ''), fullName: String(d.profile.fullName || ''), balance: finite(d.profile.balance) ? d.profile.balance : 0 };
+    if (d.profile.photo) { if (!PHOTO_RE.test(d.profile.photo)) bad('profile.photo'); out.profile.photo = d.profile.photo; }
+  }
+  out.hidden = !!d.hidden;
+  return out;
+}
+function askBackupPass(email) {
+  return new Promise(ok => {
+    openSheet(`${sheetHead('Senha do planner')}<form data-backuppass="1">
+      <p class="small" style="line-height:1.5;margin:0 2px 12px">Este backup foi criptografado pela conta <b>${esc(email)}</b>. Digite a senha do planner dessa conta.</p>
+      ${field('Senha do planner', '<input name="pass" type="password" minlength="8" autocomplete="current-password" required>')}
+      <div class="btns"><button class="btn primary">Abrir backup</button></div></form>`);
+    const f = $('#sheet-root form');
+    f.addEventListener('submit', e => { e.preventDefault(); e.stopImmediatePropagation(); ok(new FormData(f).get('pass')); }, true);
+  });
+}
+function importBackup() {
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.json,application/json';
+  inp.onchange = async () => {
+    try {
+      let data = JSON.parse(await inp.files[0].text());
+      if (isObj(data) && data.format === 'planner-backup') {
+        const c = syncCfg();
+        let key = c && c.email === data.email ? c.encKey : null, plain = null;
+        if (key) try { plain = await decryptState(data.data, key); } catch { key = null; }
+        if (!plain) { const pass = await askBackupPass(data.email); plain = await decryptState(data.data, (await deriveSecrets(data.email, pass)).encKey); }
+        data = plain;
+      }
+      const next = validateBackup(data);
+      closeSheet();
+      if (!confirm(`Substituir os dados deste aparelho pelo backup? (${next.entries.length} lançamentos, ${next.cards.length} cartões, ${next.tx.length} movimentos de conta)`)) return;
+      replaceState(next); render(); toast('Backup restaurado');
+    } catch (e) { closeSheet(); alert('Não deu para restaurar: ' + (/diferente/.test(e.message) ? 'senha do planner errada.' : e.message || 'arquivo de backup inválido.')); }
+  };
+  inp.click();
+}
 
 // Sair: envia o que faltar e apaga os dados deste aparelho (eles continuam na nuvem)
 document.addEventListener('click', async e => {

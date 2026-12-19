@@ -1,7 +1,9 @@
 // Network-first: sempre tenta a versão mais nova; sem internet, usa o cache.
-const CACHE = 'planner-v22';
+// O HTML pede os arquivos com ?v=N: o cache guarda pela URL sem a query e a busca ignora a query (ignoreSearch).
+const CACHE = 'planner-v23';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'banks.js', 'extras.js', 'lock.js', 'sync.js', 'manifest.webmanifest',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
+const bare = url => { const u = new URL(url); u.search = ''; return u.href; };
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -11,12 +13,14 @@ self.addEventListener('activate', e => {
     .then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', e => {
-  if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
+  const url = new URL(e.request.url);
+  if (e.request.method !== 'GET' || url.origin !== location.origin) return;
   e.respondWith(
     fetch(e.request.url, { cache: 'no-cache' }).then(res => { // ignora o cache HTTP: sempre a versão mais nova
-      const copy = res.clone();
-      caches.open(CACHE).then(c => c.put(e.request, copy));
+      if (res.ok && !url.searchParams.has('corrida')) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(bare(e.request.url), copy)); }
       return res;
-    }).catch(() => caches.match(e.request).then(r => r || caches.match('index.html')))
+    }).catch(() => caches.match(bare(e.request.url), { ignoreSearch: true })
+      .then(r => r || caches.match(e.request, { ignoreSearch: true }))
+      .then(r => r || (e.request.mode === 'navigate' ? caches.match('index.html', { ignoreSearch: true }) : Response.error())))
   );
 });

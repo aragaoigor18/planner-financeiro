@@ -63,11 +63,12 @@ const BILL_PRESETS = [
   ['Luz', 'contas'], ['Água', 'contas'], ['Gás', 'contas'], ['Internet', 'telefone'], ['Celular', 'telefone'],
   ['Aluguel', 'moradia'], ['Condomínio', 'moradia'], ['Streaming', 'assinaturas'],
 ];
-// Contas do mês: contas da casa + faturas que vencem no mês + próxima fatura dos cartões sem fatura no mês
+// Contas do mês: contas da casa + faturas que vencem no mês. A próxima fatura dos cartões sem fatura
+// no mês aparece à parte (next/nextTot) e NÃO entra no total do mês.
 function billsOf(ym) {
   const evs = eventsOf(ym).filter(e => e.kind === 'expense');
   const bills = evs.filter(e => e.type === 'recurring'), cards = evs.filter(e => e.type === 'card');
-  // cartão sem fatura neste mês: mostra a próxima fatura em aberto (entra no total do mês)
+  // cartão sem fatura neste mês: mostra a próxima fatura em aberto (fora do total do mês)
   const next = [];
   for (const c of state.cards) {
     if (cards.some(e => e.ref === c.id)) continue;
@@ -76,9 +77,10 @@ function billsOf(ym) {
       if (ev) { next.push(ev); break; }
     }
   }
-  const all = [...bills, ...cards, ...next], tot = round2(all.reduce((s, e) => s + e.amount, 0));
+  const all = [...bills, ...cards], tot = round2(all.reduce((s, e) => s + e.amount, 0));
   const done = round2(all.filter(e => e.paid).reduce((s, e) => s + e.amount, 0));
-  return { bills, cards, next, all, tot, done };
+  const nextTot = round2(next.reduce((s, e) => s + e.amount, 0));
+  return { bills, cards, next, all, tot, done, nextTot };
 }
 // Mês que o Início mostra: o atual; se não houver conta da casa ou se já estiver tudo pago, o próximo
 function homeBillsYm() {
@@ -87,19 +89,20 @@ function homeBillsYm() {
 }
 function homeBillsHtml() {
   if (!state.recurring.some(r => r.kind === 'expense') && !state.cards.length) return '';
-  const ym = homeBillsYm(), { bills, cards, next, tot, done } = billsOf(ym);
-  const items = [...bills, ...cards, ...next].sort((a, b) => (a.paid - b.paid) || a.date.localeCompare(b.date));
+  const ym = homeBillsYm(), { bills, cards, next, tot, done, nextTot } = billsOf(ym);
+  const items = [...bills, ...cards].sort((a, b) => (a.paid - b.paid) || a.date.localeCompare(b.date));
   return `<div class="section-title">Contas mensais de ${monthLabel(ym)}</div>
   ${card(`<button class="row" data-action="bills-go" data-ym="${ym}" style="width:100%;text-align:left"><span class="grow"><span class="label">Total do mês</span><br><span class="big" style="font-size:24px">${money(tot)}</span></span>${ic('right', 'chev')}</button>
     <div class="bar"><i style="width:${tot ? Math.min(100, done / tot * 100) : 0}%;background:var(--green)"></i></div>
     <div class="row" style="margin-top:10px"><span class="grow small">Pago</span><b class="pos">${money(done)}</b></div>
     <div class="row" style="margin-top:6px"><span class="grow small">Falta pagar</span><b>${money(round2(tot - done))}</b></div>
     ${items.length ? '<div class="sep"></div>' + items.map(e => itemRow(e, { sub: e.type === 'card' ? 'Fatura do cartão' : 'Conta da casa' })).join('') : ''}
+    ${next.length ? `<div class="sep"></div><div class="row"><span class="grow small">Próximas faturas (fora do total)</span><b>${money(nextTot)}</b></div>${next.map(e => itemRow(e, { sub: 'Vence em ' + monthLabel(ymOf(e.date)) })).join('')}` : ''}
     <div class="btns"><button class="btn outline" data-action="bills-go" data-ym="${ym}">Ver contas mensais</button></div>`)}`;
 }
 function viewBills() {
   const ym = ui.billYm || (ui.billYm = ymOf(todayStr()));
-  const { bills, cards, next, tot, done } = billsOf(ym);
+  const { bills, cards, next, tot, done, nextTot } = billsOf(ym);
   const have = new Set(state.recurring.map(r => norm(r.name)));
   const presets = BILL_PRESETS.filter(([n]) => !have.has(norm(n)));
   return `${pageTitle('Contas mensais', 'menu')}
@@ -117,7 +120,7 @@ function viewBills() {
   </div><div>
     <div class="section-title" style="margin-top:14px">Cartões de crédito <span class="badge" style="vertical-align:middle">automático</span></div>
     ${card(cards.length || next.length ? cards.map(e => itemRow(e, { sub: 'Vence em ' + monthLabel(ym) })).join('')
-      + (next.length ? `${cards.length ? '<div class="sep"></div>' : ''}<div class="small strong" style="margin:2px 0 2px">Próximas faturas</div>${next.map(e => itemRow(e, { sub: 'Vence em ' + monthLabel(ymOf(e.date)) })).join('')}` : '')
+      + (next.length ? `${cards.length ? '<div class="sep"></div>' : ''}<div class="row" style="margin:2px 0 2px"><span class="grow small strong">Próximas faturas (fora do total do mês)</span><b>${money(nextTot)}</b></div>${next.map(e => itemRow(e, { sub: 'Vence em ' + monthLabel(ymOf(e.date)) })).join('')}` : '')
       : `<div class="empty">${state.cards.length ? 'Nenhuma fatura em aberto nos cartões.' : 'Cadastre seus cartões na aba Cartões.'}</div>`)}
     <p class="small" style="line-height:1.5;margin:0 2px">As faturas vêm da aba Cartões: compras lançadas e faturas importadas entram aqui sozinhas.</p>
   </div></div></div>`;
@@ -209,8 +212,15 @@ function sheetRideCfg() {
       <div class="btns"><button class="btn primary">Salvar</button></div>
     </form>`);
 }
+// Token secreto deste aparelho: só links com ele registram corridas (fica fora do backup e da sincronização)
+const RIDE_TOKEN_KEY = 'planner.rideToken';
+function rideToken() {
+  let t = localStorage.getItem(RIDE_TOKEN_KEY);
+  if (!t) { t = [...crypto.getRandomValues(new Uint8Array(12))].map(b => b.toString(16).padStart(2, '0')).join(''); localStorage.setItem(RIDE_TOKEN_KEY, t); }
+  return t;
+}
 function sheetRideHelp() {
-  const base = location.origin + location.pathname;
+  const base = location.origin + location.pathname, tok = rideToken();
   openSheet(`${sheetHead('Registrar corridas sozinho')}
     <div class="card" style="margin-top:0"><div class="strong">1. Pela fatura (já funciona)</div>
       <p class="small" style="line-height:1.55;margin:6px 0 0">Importe a fatura do cartão das corridas todo mês: o app encontra sozinho cada Uber e 99. Você só toca na corrida para dizer se foi sua ou da ${esc(ridePartner())}.</p></div>
@@ -221,9 +231,10 @@ function sheetRideHelp() {
         <li>Escolha o cartão das corridas e, em Comerciante, adicione <b>Uber</b> e <b>99</b>. Marque <b>Executar Imediatamente</b>.</li>
         <li>Ação: <b>Abrir URLs</b> com o endereço abaixo, trocando VALOR pela variável <b>Valor</b> e APP pela variável <b>Comerciante</b>:</li>
       </ol>
-      <div class="codebox">${esc(base)}?corrida=VALOR&amp;app=APP&amp;quem=eu</div>
-      <button class="btn outline" style="width:100%;margin-top:10px" data-action="ride-copy" data-url="${esc(base)}?corrida=VALOR&app=APP&quem=eu">Copiar endereço</button>
-      <p class="small" style="line-height:1.55;margin:8px 0 0">No iPhone da ${esc(ridePartner())}, use <b>quem=esposa</b>. O link abre no Safari: entre uma vez com a sua conta lá também, e a corrida vai sozinha para o app.</p></div>
+      <div class="codebox">${esc(base)}?corrida=VALOR&amp;app=APP&amp;quem=eu&amp;t=${tok}</div>
+      <button class="btn outline" style="width:100%;margin-top:10px" data-action="ride-copy" data-url="${esc(base)}?corrida=VALOR&app=APP&quem=eu&t=${tok}">Copiar endereço</button>
+      <p class="small" style="line-height:1.55;margin:8px 0 0">O final <b>t=…</b> é a chave secreta <b>deste aparelho</b>: sem ela o link não registra nada. Não compartilhe. Se a mesma corrida chegar duas vezes em 10 minutos, a repetida é ignorada.</p>
+      <p class="small" style="line-height:1.55;margin:8px 0 0">No iPhone da ${esc(ridePartner())}, entre com a sua conta no Safari, abra esta mesma tela <b>lá</b> e copie o endereço de lá (cada aparelho tem a sua chave), trocando para <b>quem=esposa</b>.</p></div>
     <div class="card"><div class="strong">Por que não conectar direto na conta do Uber?</div>
       <p class="small" style="line-height:1.55;margin:6px 0 0">Uber e 99 não oferecem acesso ao histórico de corridas para apps pessoais. Por isso o caminho é o pagamento (fatura ou Apple Pay).</p></div>`);
 }
@@ -231,21 +242,30 @@ function sheetRideHelp() {
 function rideFromLink() {
   const q = new URLSearchParams(location.search);
   if (!q.has('corrida')) return;
-  const amount = parseMoney(q.get('corrida') || '');
+  const amount = Math.abs(parseMoney(q.get('corrida') || '')); // Atalhos pode mandar o valor com sinal
   history.replaceState(null, '', location.pathname);
   if (!amount) return;
+  const later = m => { ui.rideToast = m; setTimeout(() => { if (ui.rideToast) { toast(ui.rideToast); ui.rideToast = null; } }, 600); };
+  const tok = localStorage.getItem(RIDE_TOKEN_KEY);
+  if (!tok || q.get('t') !== tok) return later('Link de corrida recusado: copie o endereço novo em Corridas → Registrar sozinho.');
   const rc = rideCard(), app = /99/.test(q.get('app') || '') ? '99' : 'uber', who = /esp|ela|2/.test(norm(q.get('quem') || '')) ? 'esposa' : 'eu';
-  addRide({ amount, app, who, date: todayStr(), cardId: rc ? rc.id : '' });
+  const now = Date.now(); // o Atalho pode disparar 2 vezes: mesma corrida em 10 min = repetida
+  if (state.entries.some(e => e.ride && e.ride.app === app && Math.abs(e.amount - amount) < 0.01 && e.ride.at && now - Date.parse(e.ride.at) < 10 * 60e3)) return later('Corrida repetida ignorada');
+  addRide({ amount, app, who, date: todayStr(), cardId: rc ? rc.id : '', at: new Date(now).toISOString() });
   ui.rideToast = `Corrida ${app === '99' ? '99' : 'Uber'} de ${money(amount)} registrada ✓`;
   setTimeout(() => { if (ui.rideToast) { toast(ui.rideToast); ui.rideToast = null; } }, 600);
 }
 function addRide(r) {
-  const en = { id: r.id || uid(), kind: 'expense', name: r.app === '99' ? '99' : 'Uber', amount: r.amount, date: r.date, category: 'transporte', cardId: r.cardId || null, accountId: null, installments: 1, ride: { app: r.app, who: r.who } };
+  const en = { id: r.id || uid(), kind: 'expense', name: r.app === '99' ? '99' : 'Uber', amount: r.amount, date: r.date, category: 'transporte', cardId: r.cardId || null, accountId: null, installments: 1, ride: { app: r.app, who: r.who, at: r.at || (state.entries.find(x => x.id === r.id) || { ride: {} }).ride?.at || new Date().toISOString() } };
   const old = state.entries.find(x => x.id === en.id);
-  if (old) Object.assign(old, en);
-  else {
+  if (old) { // corrida já paga: refaz o ajuste de saldo com o valor novo
+    const key = 'e:' + old.id, ev = x => ({ key, kind: 'expense', amount: x.amount, accountId: x.accountId, date: x.date }), was = !!state.paid[key];
+    if (was) setPaid(ev(old), false);
+    Object.assign(old, en);
+    if (was && !old.cardId) setPaid(ev(old), true);
+  } else {
     state.entries.push(en);
-    if (!en.cardId && en.date <= todayStr()) setPaid({ key: 'e:' + en.id, kind: 'expense', amount: en.amount, accountId: null }, true);
+    if (!en.cardId && en.date <= todayStr()) setPaid({ key: 'e:' + en.id, kind: 'expense', amount: en.amount, accountId: null, date: en.date }, true);
   }
   save();
   return en;
@@ -285,7 +305,7 @@ document.addEventListener('click', e => {
       if (r && r.man) { const en = state.entries.find(x => x.id === r.man); if (en && en.ride) en.ride.who = ds.v; }
       save(); closeSheet(); render();
     },
-    'ride-del': () => { if (confirm('Excluir esta corrida?')) { state.entries = state.entries.filter(x => x.id !== ds.id); delete state.paid['e:' + ds.id]; save(); closeSheet(); render(); } },
+    'ride-del': () => { if (confirm('Excluir esta corrida?')) { forgetEntry(ds.id); save(); closeSheet(); render(); } },
   };
   if (handlers[act]) { e.stopImmediatePropagation(); handlers[act](); }
 }, true);
@@ -298,7 +318,7 @@ document.addEventListener('submit', e => {
     state.rideCfg = { ...(state.rideCfg || {}), cardId: d.cardId || null, partner: (d.partner || '').trim() || 'Esposa' };
     save(); closeSheet(); render(); return toast('Ajustes salvos');
   }
-  const amount = parseMoney(d.amount); if (!amount) return alert('Informe o valor da corrida.');
+  const amount = posMoney(d.amount, 'o valor da corrida'); if (amount === null) return;
   addRide({ id: d.id || null, amount, app: d.app, who: d.who, date: d.date, cardId: d.cardId });
   closeSheet(); render(); toast('Corrida registrada');
 }, true);

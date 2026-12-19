@@ -84,8 +84,8 @@ function splitLabel(text) {
   return ['', t];
 }
 
-// ---------- Leitura de PDF (pdf.js carregado sob demanda) ----------
-const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';
+// ---------- Leitura de PDF (pdf.js carregado sob demanda, cópia local em vendor/: sem CDN) ----------
+const PDFJS = new URL('vendor/', document.baseURI).href;
 let _pdfjs;
 async function loadPdfjs() {
   if (!_pdfjs) {
@@ -96,7 +96,7 @@ async function loadPdfjs() {
 }
 async function pdfPages(buf) {
   const pdfjs = await loadPdfjs();
-  const doc = await pdfjs.getDocument({ data: buf }).promise;
+  const doc = await pdfjs.getDocument({ data: buf, isEvalSupported: false }).promise; // sem eval: compatível com a CSP
   const pages = [];
   for (let p = 1; p <= doc.numPages; p++) {
     const tc = await (await doc.getPage(p)).getTextContent();
@@ -283,7 +283,34 @@ function applyImport(acc, res) {
   save();
   return { added: added.length, skipped, matched };
 }
-// Marca como pagas as contas/faturas do planner que aparecem no extrato (mesmo valor, até 7 dias de diferença).
+// Marca como pagas as contas/faturas do planner que aparecem no extrato. Exige: mesmo valor, até 7 dias,
+// mesma conta (quando a conta do item é conhecida) E o nome bater (palavra em comum, apelido conhecido
+// como Luz → Enel, ou pagamento de fatura para itens de cartão). O saldo já vem do banco: o ajuste
+// registrado é zero, para que desmarcar não mexa no saldo.
+const RECON_ALIAS = {
+  luz: 'enel light cemig copel celpe coelba cpfl energisa equatorial neoenergia elektro energia eletricidade',
+  agua: 'sabesp cedae copasa sanepar embasa compesa caesb saneamento',
+  gas: 'comgas naturgy ultragaz liquigas',
+  internet: 'vivo claro tim oi net algar sky',
+  celular: 'vivo claro tim oi',
+  aluguel: 'imobiliaria locacao',
+  condominio: 'cond',
+  salario: 'salario folha pagto remuneracao',
+};
+const RECON_STOP = new Set('pagamento pagto pag pix boleto conta contas de da do das dos para com ted doc transf transferencia debito automatico deb aut fatura cartao enviado recebido'.split(' '));
+const reconWords = s => norm(s).replace(/[^a-z0-9 ]/g, ' ').split(' ').filter(w => w.length >= 3 && !RECON_STOP.has(w));
+function reconNameOk(ev, t) {
+  const txt = ' ' + norm(`${t.label || ''} ${t.name || ''}`).replace(/[^a-z0-9 ]/g, ' ') + ' ';
+  if (ev.type === 'card') {
+    if (t.type !== 'fatura' && !/fatura|cartao/.test(txt)) return false;
+    const c = state.cards.find(x => x.id === ev.ref);
+    const words = c ? [...reconWords(c.name), ...reconWords((BANKS[c.bank] || {}).name || '')] : [];
+    return !words.length || words.some(w => txt.includes(' ' + w)) || /fatura/.test(txt);
+  }
+  const words = reconWords(ev.name);
+  for (const w of [...words]) for (const [k, v] of Object.entries(RECON_ALIAS)) if (w === k || w.startsWith(k)) words.push(...v.split(' '));
+  return words.some(w => txt.includes(' ' + w));
+}
 function reconcile(txs) {
   if (!txs.length) return 0;
   const months = new Set(txs.map(t => ymOf(t.date)));
@@ -291,8 +318,9 @@ function reconcile(txs) {
   for (const ym of months) for (const ev of eventsOf(ym)) {
     if (ev.paid) continue;
     const want = ev.kind === 'income' ? ev.amount : -ev.amount;
-    const t = txs.find(t => !t.matched && Math.abs(t.amount - want) < 0.01 && Math.abs(toDate(t.date) - toDate(ev.date)) <= 7 * 864e5);
-    if (t) { t.matched = ev.key; state.paid[ev.key] = true; n++; }
+    const t = txs.find(t => !t.matched && Math.abs(t.amount - want) < 0.01 && Math.abs(toDate(t.date) - toDate(ev.date)) <= 7 * 864e5
+      && (!ev.accountId || !t.accountId || ev.accountId === t.accountId) && reconNameOk(ev, t));
+    if (t) { t.matched = ev.key; state.paid[ev.key] = true; (state.paidAdj ||= {})[ev.key] = { amt: 0, acc: t.accountId || null, recon: true }; n++; }
   }
   return n;
 }
@@ -480,7 +508,8 @@ async function handleImportFile(file) {
     const chosen = $('#imp-acc').value;
     let acc = state.accounts.find(a => a.id === chosen) || (res.bank && state.accounts.find(a => a.bank === res.bank));
     const bank = acc ? acc.bank : (res.bank || 'outro');
-    const valid = res.txs.filter(t => t.date <= todayStr());
+    const valid = res.txs.filter(t => t.date <= todayStr()), future = res.txs.length - valid.length;
+    if (!valid.length) throw new Error(`Todos os ${res.txs.length} lançamentos deste arquivo têm data futura (agendados). Importe de novo depois que eles acontecerem.`);
     const dates = valid.map(t => t.date).sort();
     ui.pendingImport = { res, accId: acc ? acc.id : null, bank };
     const ins = valid.filter(t => t.amount > 0).reduce((s, t) => s + t.amount, 0), outs = valid.filter(t => t.amount < 0).reduce((s, t) => s - t.amount, 0);
@@ -489,6 +518,7 @@ async function handleImportFile(file) {
       <div class="row" style="margin-top:10px"><span class="grow small">Entradas</span><b class="pos">${money(ins)}</b></div>
       <div class="row" style="margin-top:6px"><span class="grow small">Saídas</span><b>${money(outs)}</b></div>
       ${res.balance != null ? `<div class="row" style="margin-top:6px"><span class="grow small">Saldo final ${res.balanceDate ? 'em ' + shortDate(res.balanceDate) : ''}</span><b>${money(res.balance)}</b></div>` : ''}
+      ${future ? `<div class="small" style="margin-top:10px;line-height:1.5;color:var(--red)">${future} lançamento${future > 1 ? 's' : ''} com data futura (agendado${future > 1 ? 's' : ''}) ${future > 1 ? 'ficarão' : 'ficará'} de fora: ${res.txs.filter(t => t.date > todayStr()).slice(0, 3).map(t => `${esc(t.name || t.label)} ${money(Math.abs(t.amount))} em ${shortDate(t.date)}`).join('; ')}${future > 3 ? '…' : ''}. Importe de novo depois da data para incluí-los.</div>` : ''}
       <div class="btns"><button class="btn primary" data-action="confirm-import">Importar</button></div>`);
   } catch (err) {
     console.error(err);
@@ -520,7 +550,8 @@ function confirmImport() {
   const last = p.res.txs.map(t => t.date).filter(d => d <= todayStr()).sort().pop();
   if (last) ui.extYm = ymOf(last);
   render();
-  toast(`${r.added} lançamentos importados${r.skipped ? `, ${r.skipped} já existiam` : ''}${r.matched ? `, ${r.matched} contas marcadas como pagas` : ''}`);
+  const fut = p.res.txs.filter(t => t.date > todayStr()).length;
+  toast(`${r.added} lançamentos importados${r.skipped ? `, ${r.skipped} já existiam` : ''}${r.matched ? `, ${r.matched} contas marcadas como pagas` : ''}${fut ? `, ${fut} futuros ficaram de fora` : ''}`);
 }
 
 // ================= Faturas de cartão de crédito =================
@@ -601,7 +632,7 @@ function sameInvoice(oldLines, newLines) {
 }
 function refundPaid(key) { // fatura marcada como paga à mão e depois excluída: devolve o valor ao saldo
   const adj = (state.paidAdj || {})[key];
-  if (adj) { adjustBalance(-adj.amt, adj.acc); delete state.paidAdj[key]; }
+  if (adj) { if (!adj.pending) adjustBalance(-adj.amt, adj.acc); delete state.paidAdj[key]; }
   delete state.paid[key];
 }
 function removeImportedInvoice(cardId, ym) {
@@ -651,13 +682,13 @@ function applyInvoiceImport(card, res) {
   const key = `c:${card.id}:${ym}`, tot = state.invoices[`${card.id}:${ym}`].total;
   const pay = state.tx.find(t => t.type === 'fatura' && Math.abs(t.amount + tot) < 0.01 && Math.abs(toDate(t.date) - toDate(res.due)) <= 12 * 864e5);
   let paid = false;
-  if (pay && !state.paid[key]) { state.paid[key] = true; pay.matched = key; paid = true; }
+  if (pay && !state.paid[key]) { state.paid[key] = true; pay.matched = key; (state.paidAdj ||= {})[key] = { amt: 0, acc: pay.accountId || null, recon: true }; paid = true; }
   // a própria fatura informa quanto foi pago da anterior
   const prevKey = `${card.id}:${ymAdd(ym, -1)}`, prev = state.invoices[prevKey];
-  if (prev && res.paidPrev != null && res.paidPrev >= prev.total - 0.01) state.paid['c:' + prevKey] = true;
+  if (prev && res.paidPrev != null && res.paidPrev >= prev.total - 0.01 && !state.paid['c:' + prevKey]) { state.paid['c:' + prevKey] = true; (state.paidAdj ||= {})['c:' + prevKey] = { amt: 0, acc: null, recon: true }; }
   // e, se a próxima já foi importada antes, ela diz se esta foi paga
   const next = state.invoices[`${card.id}:${ymAdd(ym, 1)}`];
-  if (next && next.paidPrev != null && next.paidPrev >= tot - 0.01 && !state.paid[key]) { state.paid[key] = true; paid = true; }
+  if (next && next.paidPrev != null && next.paidPrev >= tot - 0.01 && !state.paid[key]) { state.paid[key] = true; (state.paidAdj ||= {})[key] = { amt: 0, acc: null, recon: true }; paid = true; }
   save();
   return { n: res.lines.length, paid, moved };
 }
@@ -719,7 +750,7 @@ function loadSheetJs() {
   if (window.XLSX) return Promise.resolve(window.XLSX);
   return new Promise((ok, fail) => {
     const s = document.createElement('script');
-    s.src = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
+    s.src = 'vendor/xlsx.full.min.js'; s.integrity = 'sha384-EnyY0/GSHQGSxSgMwaIPzSESbqoOLSexfnSMN2AP+39Ckmn92stwABZynq1JyzdT'; // cópia local conferida (SRI)
     s.onload = () => ok(window.XLSX);
     s.onerror = () => fail(new Error('Não consegui carregar o leitor de planilhas. Verifique a internet e tente de novo.'));
     document.head.appendChild(s);

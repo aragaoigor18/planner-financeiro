@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '22 · sem faturas previstas no passado';
+const APP_VERSION = '23 · correções da auditoria (etapa 1)';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -31,6 +31,8 @@ const monthYear = ym => cap(toDate(ym + '-01').toLocaleDateString('pt-BR', { mon
 const dayLabel = s => cap(toDate(s).toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' }));
 const shortDate = s => toDate(s).toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' }).replace('.', '');
 const parseMoney = s => { s = String(s).trim().replace(/[R$\s]/g, ''); if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.'); return Math.round(parseFloat(s) * 100) / 100 || 0; };
+// Valor obrigatório e positivo: devolve o número, ou null (e avisa) se for vazio, zero ou negativo
+const posMoney = (s, what = 'o valor') => { const v = parseMoney(s); if (!(v > 0)) { alert(`Informe ${what} maior que zero.`); return null; } return v; };
 const fmtInput = v => (v ?? '') === '' ? '' : String(v).replace('.', ',');
 
 // ================= Ícones (traço fino, estilo app Itaú) =================
@@ -94,7 +96,7 @@ const CARD_COLORS = ['#EC7000', '#1E1B6E', '#2B2B2E', '#8A05BE', '#0B7A4B', '#B4
 
 // ================= Estado =================
 const blank = () => ({
-  v: 2, profile: { name: '', fullName: '', balance: 0 }, cards: [], recurring: [], entries: [], accounts: [], tx: [], catMemory: {}, cardTx: [], invoices: {}, skipInv: {}, paidAdj: {}, rideWho: {}, rideCfg: {},
+  v: 2, profile: { name: '', fullName: '', balance: 0 }, cards: [], recurring: [], entries: [], accounts: [], tx: [], catMemory: {}, cardTx: [], invoices: {}, skipInv: {}, paidAdj: {}, rideWho: {}, rideCfg: {}, tomb: {},
   paid: {}, overrides: {}, hidden: false,
 });
 let state = load();
@@ -102,18 +104,44 @@ function load() {
   try { return Object.assign(blank(), JSON.parse(localStorage.getItem(STORE)) || {}); }
   catch { return blank(); }
 }
-function save() { localStorage.setItem(STORE, JSON.stringify(state)); }
+// Lápides (tombstones) para a sincronização: cada exclusão fica anotada por 120 dias, para que a junção
+// com o outro aparelho não "ressuscite" o que foi apagado. Valor > 0 = apagado em (ms); < 0 = (re)criado em.
+const TOMB_ARR = ['cards', 'recurring', 'entries', 'accounts', 'tx', 'cardTx'];
+const TOMB_OBJ = ['paid', 'paidAdj', 'invoices', 'overrides', 'skipInv', 'rideWho'];
+function trackTombs(prev, cur) {
+  if (!prev) return;
+  const now = Date.now(), tomb = cur.tomb ||= {};
+  for (const k of TOMB_ARR) {
+    const ids = new Set((cur[k] || []).map(x => x && x.id));
+    for (const x of prev[k] || []) if (x && x.id && !ids.has(x.id)) tomb[k + '|' + x.id] = now;
+  }
+  for (const k of TOMB_OBJ) {
+    const P = prev[k] || {}, C = cur[k] || {};
+    for (const key in P) if (!(key in C)) tomb[k + '|' + key] = now;
+    for (const key in C) if (!(key in P)) tomb[k + '|' + key] = -now; // criado agora: vence uma exclusão mais antiga do outro aparelho
+  }
+  const old = now - 120 * 864e5;
+  for (const k in tomb) if (Math.abs(tomb[k]) < old) delete tomb[k];
+}
+let replacingState = false;
+function save() {
+  if (!replacingState) { try { trackTombs(JSON.parse(localStorage.getItem(STORE)), state); } catch (e) { console.warn(e); } }
+  localStorage.setItem(STORE, JSON.stringify(state));
+}
+// Troca o estado inteiro (backup, exemplo, apagar tudo) sem gerar lápides de tudo o que existia
+function replaceState(next) { state = next; replacingState = true; try { save(); } finally { replacingState = false; } }
 
 const ui = { tab: 'home', calYm: ymOf(todayStr()), calSel: todayStr(), payYm: ymOf(todayStr()), cardIdx: 0, cardYm: null, extYm: ymOf(todayStr()), extMode: 'conta', extAcc: null };
 
 // ================= Regras de cartão =================
 // Fatura "do mês M" = a que vence no mês M. Fecha no dia de fechamento do mês M
 // (ou do mês anterior, se o fechamento vier depois do vencimento no calendário).
+// Compra feita NO dia do fechamento ainda entra nesta fatura; a partir do dia seguinte, na próxima.
 const cardClosing = (c, ym) => mkDate(c.closingDay < c.dueDay ? ym : ymAdd(ym, -1), c.closingDay);
 const cardDue = (c, ym) => mkDate(ym, c.dueDay);
 function invoiceYmFor(c, date) {
   let ym = ymAdd(ymOf(date), -1);
-  for (let i = 0; i < 4; i++) { if (date < cardClosing(c, ym)) return ym; ym = ymAdd(ym, 1); }
+  for (let i = 0; i < 4; i++) { if (date <= cardClosing(c, ym)) return ym; ym = ymAdd(ym, 1); }
   return ym;
 }
 function installmentsOf(e, c) {
@@ -139,10 +167,12 @@ function invoice(c, ym) {
   const total = !items.length && !imp ? 0 : imp ? imp.total : Math.round(items.reduce((s, x) => s + x.p.amount, 0) * 100) / 100;
   const key = `c:${c.id}:${ym}`;
   const t = todayStr(), closing = cardClosing(c, ym), due = cardDue(c, ym);
-  const status = state.paid[key] ? 'paga' : !imp && items.length && items.every(x => x.proj) ? 'prevista' : total <= 0 && t >= closing ? 'sem compras' : t >= closing ? (t > due ? 'vencida' : 'fechada') : 'aberta';
+  const status = state.paid[key] ? 'paga' : !imp && items.length && items.every(x => x.proj) ? 'prevista' : total <= 0 && t > closing ? 'sem compras' : t > closing ? (t > due ? 'vencida' : 'fechada') : 'aberta';
   return { ym, items, total, key, due, closing, paid: !!state.paid[key], status };
 }
 const openInvoiceYm = c => invoiceYmFor(c, todayStr());
+// Melhor dia de compra: o dia seguinte ao fechamento (a compra já cai na fatura seguinte)
+const bestBuyDay = c => (c.closingDay % 31) + 1;
 function cardUsed(c) {
   let s = 0;
   const o = openInvoiceYm(c);
@@ -181,7 +211,7 @@ function projectionMap(ym) {
   if (ym < tym) return res;
   const evs = [];
   // meses anteriores: só despesas vencidas não pagas (ainda vão sair da conta)
-  for (let m = ymAdd(tym, -2); m <= ym; m = ymAdd(m, 1)) evs.push(...eventsOf(m).filter(e => !e.paid && (m >= tym || e.kind === 'expense')));
+  for (let m = ymAdd(tym, -2); m <= ym; m = ymAdd(m, 1)) evs.push(...eventsOf(m).filter(e => (!e.paid || pendingPaid(e.key)) && (m >= tym || e.kind === 'expense')));
   evs.sort((a, b) => a.date.localeCompare(b.date));
   let bal = totalBalance(), i = 0;
   const startDay = ym === tym ? dayOf(t) : 1;
@@ -205,16 +235,37 @@ function evIcon(ev) {
   if (ev.type === 'card') return 'card';
   return (CATS[ev.category] || CATS.outros).icon;
 }
+// Marcar como pago mexe no saldo e guarda o ajuste em paidAdj, para desfazer certinho depois.
+// Item com data futura: fica pago, mas só sai do saldo no dia (pending) — até lá a previsão ainda conta com ele.
 function setPaid(ev, val) {
   if (!!state.paid[ev.key] === val) return;
-  if (val) state.paid[ev.key] = true; else delete state.paid[ev.key];
-  const delta = (val ? 1 : -1) * sign(ev) * ev.amount;
-  adjustBalance(delta, ev.accountId);
-  // guarda o que saiu do saldo, para devolver se a fatura for excluída depois
   state.paidAdj ||= {};
-  if (val) state.paidAdj[ev.key] = { amt: delta, acc: ev.accountId || null }; else delete state.paidAdj[ev.key];
+  if (val) {
+    state.paid[ev.key] = true;
+    const amt = sign(ev) * ev.amount, acc = ev.accountId || null;
+    if (ev.date && ev.date > todayStr()) state.paidAdj[ev.key] = { amt, acc, on: ev.date, pending: true };
+    else { adjustBalance(amt, acc); state.paidAdj[ev.key] = { amt, acc }; }
+  } else {
+    delete state.paid[ev.key];
+    undoPaidAdj(ev.key, ev);
+  }
   save();
 }
+// Devolve ao saldo o que a marcação de pago tirou. Sem registro: se veio do extrato (conciliado), o saldo
+// já é o do banco e não muda; marcação antiga (antes do registro) desfaz pelo valor do item.
+function undoPaidAdj(key, ev) {
+  const adj = (state.paidAdj || {})[key];
+  if (adj) { if (!adj.pending) adjustBalance(-adj.amt, adj.acc); delete state.paidAdj[key]; return; }
+  if (!ev || state.tx.some(t => t.matched === key)) return;
+  adjustBalance(-sign(ev) * ev.amount, ev.accountId);
+}
+// Pagamentos marcados com data futura saem do saldo quando o dia chega
+function settlePaidAdj() {
+  const t = todayStr(); let changed = false;
+  for (const a of Object.values(state.paidAdj || {})) if (a && a.pending && a.on <= t) { adjustBalance(a.amt, a.acc); delete a.pending; delete a.on; changed = true; }
+  if (changed) save();
+}
+const pendingPaid = key => !!((state.paidAdj || {})[key] || {}).pending;
 
 // ================= Componentes =================
 function itemRow(ev, opts = {}) {
@@ -229,6 +280,13 @@ function itemRow(ev, opts = {}) {
 }
 const card = (inner, cls = '') => `<section class="card ${cls}">${inner}</section>`;
 const linkRow = (icon, label, value, action, extra = '') => `<button class="link-row" data-action="${action}" ${extra}>${icon ? `<span style="color:var(--orange)">${ic(icon)}</span>` : ''}<span class="grow" style="flex:1">${label}</span>${value ? `<span class="strong">${value}</span>` : ''}${ic('right', 'chev')}</button>`;
+// Remove um lançamento devolvendo ao saldo o que ele tinha tirado
+function forgetEntry(id) {
+  const e = state.entries.find(x => x.id === id), key = 'e:' + id;
+  if (e && state.paid[key]) undoPaidAdj(key, { key, kind: e.kind, amount: e.amount, accountId: e.accountId });
+  delete state.paid[key];
+  state.entries = state.entries.filter(x => x.id !== id);
+}
 const findEv = key => {
   const [type, id, ym] = key.split(':');
   if (type === 'e') { const e = state.entries.find(x => x.id === id); return e && eventsOf(ymOf(e.date)).find(x => x.key === key); }
@@ -255,7 +313,8 @@ function render() {
   if (ui.tab === 'cards') bindCardStrip();
 }
 const initialsOf = () => (state.profile.name || 'Eu').split(/\s+/).map(s => s[0]).slice(0, 2).join('').toUpperCase();
-const avatarHtml = (cls = '') => state.profile.photo
+const PHOTO_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+const avatarHtml = (cls = '') => state.profile.photo && PHOTO_RE.test(state.profile.photo)
   ? `<span class="avatar ${cls}" style="background-image:url(${state.profile.photo})"></span>`
   : `<span class="avatar ${cls}">${esc(initialsOf())}</span>`;
 function pageTitle(t, back) {
@@ -280,7 +339,7 @@ function viewHome() {
     return `<button class="cc-mini" data-action="open-card" data-i="${i}">
       <div class="row small"><span class="mc"><i></i><i></i></span><span class="grow">${esc(c.name)}${c.last4 ? ' · ' + esc(c.last4) : ''}</span></div>
       <div class="label" style="margin-top:12px">Fatura aberta</div><div class="mid">${money(inv.total)}</div>
-      <div class="small">Vence ${shortDate(inv.due)} · melhor compra dia ${c.closingDay}</div>
+      <div class="small">Vence ${shortDate(inv.due)} · melhor compra dia ${bestBuyDay(c)}</div>
       ${c.limit ? `<div class="bar"><i style="width:${pct}%"></i></div><div class="small" style="margin-top:6px">Disponível ${money(c.limit - used)}</div>` : ''}
     </button>`;
   }).join('')}</div>` : `<div class="card empty">Nenhum cartão ainda.<div class="btns"><button class="btn outline" data-action="new" data-kind="card">Adicionar cartão</button></div></div>`;
@@ -432,7 +491,7 @@ function viewCards() {
   const c = state.cards[ui.cardIdx];
   const ym = ui.cardYm || openInvoiceYm(c);
   const inv = invoice(c, ym), used = cardUsed(c);
-  const statusLbl = { aberta: 'Fatura aberta', fechada: 'Fatura fechada', vencida: 'Fatura vencida', paga: 'Fatura paga', 'sem compras': 'Fatura sem compras' }[inv.status];
+  const statusLbl = { aberta: 'Fatura aberta', fechada: 'Fatura fechada', vencida: 'Fatura vencida', paga: 'Fatura paga', 'sem compras': 'Fatura sem compras', prevista: 'Fatura prevista (parcelas)' }[inv.status] || 'Fatura';
   const groups = {};
   for (const x of inv.items) (groups[x.e.date] ||= []).push(x);
   const strip = state.cards.map((k, i) => {
@@ -458,7 +517,7 @@ function viewCards() {
         <div class="row"><span class="grow">${statusLbl}</span><span class="badge ${inv.status === 'paga' ? 'ok' : inv.status === 'vencida' ? 'late' : inv.status === 'fechada' ? 'soon' : ''}">${inv.status}</span></div>
         <div class="big">${money(inv.total)}</div>
         <div class="small" style="margin-top:6px">Fecha em ${shortDate(inv.closing)} · vence em ${shortDate(inv.due)}</div>
-        <div class="small strong" style="margin-top:4px;color:var(--text)">Melhor data de compra: dia ${c.closingDay}</div>
+        <div class="small strong" style="margin-top:4px;color:var(--text)">Melhor data de compra: dia ${bestBuyDay(c)}</div>
         <div class="btns">
           <button class="btn outline" data-action="edit-card" data-id="${c.id}">Editar cartão</button>
           ${inv.total > 0 ? `<button class="btn primary" data-action="toggle-inv" data-key="${inv.key}">${inv.paid ? 'Desmarcar' : 'Marcar paga'}</button>` : ''}
@@ -520,11 +579,11 @@ function viewProfile() {
   </div><div>
     <div class="section-title" style="margin-top:14px">Seus dados</div>
     ${card(`
-      ${linkRow('download', 'Fazer backup (exportar)', '', 'export')}
-      ${linkRow('upload', 'Restaurar backup (importar)', '', 'import')}
+      ${linkRow('download', 'Fazer backup criptografado (exportar)', '', 'export')}
+      ${linkRow('upload', 'Restaurar backup (importar)', '', 'restore-backup')}
       ${linkRow('sparkle', 'Carregar dados de exemplo', '', 'demo')}
       ${linkRow('trash', '<span class="neg">Apagar tudo</span>', '', 'wipe')}
-      <p class="small" style="line-height:1.5;margin:8px 0 0">Com a sua conta conectada, tudo é salvo sozinho e criptografado na nuvem. O backup em arquivo é uma cópia extra, se quiser.</p>
+      <p class="small" style="line-height:1.5;margin:8px 0 0">Com a sua conta conectada, tudo é salvo sozinho e criptografado na nuvem. O backup em arquivo é uma cópia extra, criptografada: para abri-lo é preciso a senha do planner.</p>
     `)}
     <div class="section-title">Instalar como app</div>
     ${card(`<p class="small" style="line-height:1.6;margin:0"><b>iPhone:</b> abra no Safari → botão Compartilhar → <b>Adicionar à Tela de Início</b>.<br><b>Mac:</b> no Safari → menu Arquivo → <b>Adicionar ao Dock</b>.</p>`)}
@@ -554,7 +613,7 @@ function formEntry(kind, e = {}, preset = {}) {
     <input type="hidden" name="id" value="${e.id || ''}"><input type="hidden" name="kind" value="${kind}">
     ${field('Descrição', `<input name="name" required placeholder="${inc ? 'Ex.: Freela, reembolso' : 'Ex.: Mercado, farmácia'}" value="${esc(e.name || '')}">`)}
     <div class="fields2">
-      ${field(inc ? 'Valor' : 'Valor total', `<input name="amount" inputmode="decimal" required placeholder="0,00" value="${fmtInput(e.amount)}">`)}
+      ${field(inc ? 'Valor' : 'Valor total', `<input name="amount" inputmode="decimal" required placeholder="0,00" pattern="[0-9.,]*[1-9][0-9.,]*" title="Valor maior que zero" value="${fmtInput(e.amount)}">`)}
       ${field('Data', `<input name="date" type="date" required value="${e.date || preset.date || todayStr()}">`)}
     </div>
     ${inc ? (accOpts ? field('Recebido em', `<select name="payWith">${opts}</select>`) : '') : `<div class="fields2">
@@ -626,7 +685,7 @@ function sheetEvent(ev) {
     </div>
     <div class="btns"><button class="btn primary" data-action="toggle-paid" data-key="${ev.key}">${ev.paid ? 'Desmarcar' : inc ? 'Marcar como recebido' : 'Marcar como pago'}</button></div>
     ${ev.type === 'card' ? `<button class="btn ghost" style="width:100%;margin-top:6px;color:var(--red)" data-action="skip-inv" data-key="${ev.key}" data-id="${ev.ref}" data-ym="${ev.ym}">Esta fatura não existe: excluir</button>` : ''}
-    <p class="small" style="text-align:center;margin-top:10px">${ev.paid ? 'Desmarcar devolve o valor ao saldo.' : `Ao marcar, o saldo em conta é ${inc ? 'somado' : 'descontado'} automaticamente.`}</p>`);
+    <p class="small" style="text-align:center;margin-top:10px">${ev.paid ? 'Desmarcar devolve o valor ao saldo.' : ev.date > todayStr() ? `Ao marcar, o valor sai do saldo em ${shortDate(ev.date)}, no dia do vencimento.` : `Ao marcar, o saldo em conta é ${inc ? 'somado' : 'descontado'} automaticamente.`}</p>`);
 }
 function sheetBalance() {
   openSheet(`${sheetHead('Saldo em conta hoje')}
@@ -668,30 +727,18 @@ function exportIcs() {
     const d = ev.date.replace(/-/g, ''), next = (() => { const x = toDate(ev.date); x.setDate(x.getDate() + 1); return `${x.getFullYear()}${pad(x.getMonth() + 1)}${pad(x.getDate())}`; })();
     const title = `${ev.kind === 'income' ? 'Receber' : 'Pagar'}: ${ev.name} — ${BRL.format(ev.amount)}`.replace(/[,;]/g, m => '\\' + m);
     lines.push('BEGIN:VEVENT', `UID:${ev.key.replace(/:/g, '-')}@planner`, `DTSTAMP:${stamp}`, `DTSTART;VALUE=DATE:${d}`, `DTEND;VALUE=DATE:${next}`, `SUMMARY:${title}`,
-      'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${title}`, 'TRIGGER:-P2DT-9H', 'END:VALARM',
+      'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${title}`, 'TRIGGER:-P1DT15H', 'END:VALARM', // evento de dia inteiro começa 00:00 → 2 dias antes às 9h
       'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${title}`, 'TRIGGER:PT9H', 'END:VALARM', 'END:VEVENT');
   }
   lines.push('END:VCALENDAR');
   download('vencimentos.ics', lines.join('\r\n'), 'text/calendar');
   toast('Arquivo do Calendário gerado');
 }
-function importBackup() {
-  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.json,application/json';
-  inp.onchange = async () => {
-    try {
-      const data = JSON.parse(await inp.files[0].text());
-      if (!data || !Array.isArray(data.cards)) throw 0;
-      if (!confirm('Substituir os dados deste aparelho pelo backup?')) return;
-      state = Object.assign(blank(), data); save(); render(); toast('Backup restaurado');
-    } catch { alert('Arquivo de backup inválido.'); }
-  };
-  inp.click();
-}
 function loadDemo() {
   if ((state.cards.length || state.recurring.length || state.entries.length || state.accounts.length) && !confirm('Isso substitui seus dados atuais por dados de exemplo. Continuar?')) return;
   const t = todayStr(), ym = ymOf(t), d = n => mkDate(ym, n);
   const c1 = uid(), c2 = uid();
-  state = Object.assign(blank(), {
+  replaceState(Object.assign(blank(), {
     profile: { name: state.profile.name || '', balance: 1850 },
     cards: [
       { id: c1, name: 'Platinum', last4: '6156', color: '#EC7000', closingDay: 30, dueDay: 7, limit: 4000 },
@@ -713,7 +760,7 @@ function loadDemo() {
       { id: uid(), kind: 'expense', name: 'Restaurante', amount: 128, date: d(9), cardId: c1, installments: 1, category: 'alimentacao' },
       { id: uid(), kind: 'income', name: 'Freela design', amount: 650, date: d(Math.min(dim(ym), 22)), category: 'outros' },
     ],
-  });
+  }));
   // marca como pagos os itens fixos que já passaram (sem mexer no saldo)
   for (let m = ymAdd(ym, -3); m <= ym; m = ymAdd(m, 1)) for (const ev of eventsOf(m)) if (ev.date < t) state.paid[ev.key] = true;
   save(); ui.tab = 'home'; render(); closeSheet(); toast('Exemplo carregado');
@@ -807,13 +854,13 @@ document.addEventListener('click', e => {
     case 'edit-rec': formRecurring(state.recurring.find(r => r.id === ds.id)); break;
     case 'edit-card': formCard(state.cards.find(c => c.id === ds.id)); break;
     case 'edit-entry': { const en = state.entries.find(x => x.id === ds.id); if (en) formEntry(en.kind, en); break; }
-    case 'del-entry': if (confirm('Excluir este lançamento?')) { state.entries = state.entries.filter(x => x.id !== ds.id); delete state.paid['e:' + ds.id]; save(); closeSheet(); render(); } break;
+    case 'del-entry': if (confirm('Excluir este lançamento?')) { forgetEntry(ds.id); save(); closeSheet(); render(); } break;
     case 'del-rec': if (confirm('Excluir esta conta fixa de todos os meses?')) { state.recurring = state.recurring.filter(x => x.id !== ds.id); save(); closeSheet(); render(); } break;
     case 'del-card': if (confirm('Excluir o cartão e todas as compras dele?')) { state.cards = state.cards.filter(x => x.id !== ds.id); state.entries = state.entries.filter(x => x.cardId !== ds.id); state.cardTx = state.cardTx.filter(x => x.cardId !== ds.id); for (const k in state.invoices) if (k.startsWith(ds.id + ':')) delete state.invoices[k]; ui.cardIdx = 0; save(); closeSheet(); render(); } break;
     case 'ics': exportIcs(); break;
-    case 'export': download(`planner-backup-${todayStr()}.json`, JSON.stringify(state, null, 1), 'application/json'); toast('Backup gerado'); break;
-    case 'import': importBackup(); break;
-    case 'wipe': if (confirm('Apagar todos os dados deste aparelho? Isso não pode ser desfeito.' + (localStorage.getItem('planner.sync') ? ' A sincronização será desligada neste aparelho; a cópia na nuvem continua.' : ''))) { localStorage.removeItem('planner.sync'); state = blank(); save(); render(); toast('Dados apagados'); } break;
+    case 'export': exportBackup(); break;
+    case 'restore-backup': importBackup(); break;
+    case 'wipe': if (confirm('Apagar todos os dados deste aparelho? Isso não pode ser desfeito.' + (localStorage.getItem('planner.sync') ? ' A sincronização será desligada neste aparelho; a cópia na nuvem continua.' : ''))) { localStorage.removeItem('planner.sync'); replaceState(blank()); render(); toast('Dados apagados'); } break;
   }
 });
 
@@ -830,34 +877,38 @@ document.addEventListener('submit', e => {
   e.preventDefault();
   const f = e.target, d = Object.fromEntries(new FormData(f)), type = f.dataset.form;
   if (type === 'entry') {
-    const amount = parseMoney(d.amount); if (!amount) return alert('Informe um valor.');
+    const amount = posMoney(d.amount); if (amount === null) return;
     const old = state.entries.find(x => x.id === d.id);
     const en = { id: d.id || uid(), kind: d.kind, name: d.name.trim(), amount, date: d.date, category: d.category, cardId: null, accountId: null, installments: 1 };
     const pw = d.payWith || '';
     if (pw.startsWith('a:')) en.accountId = pw.slice(2); else if (pw) { en.cardId = pw; en.installments = +d.installments || 1; }
-    if (old) Object.assign(old, en);
-    else {
+    const evOf = x => ({ key: 'e:' + x.id, kind: x.kind, amount: x.amount, accountId: x.accountId, date: x.date });
+    if (old) {
+      const key = 'e:' + old.id, wasPaid = !!state.paid[key], reconciled = state.tx.some(t => t.matched === key);
+      if (wasPaid && !reconciled) setPaid(evOf(old), false); // desfaz o ajuste antigo…
+      Object.assign(old, en);
+      if (wasPaid && !reconciled && !old.cardId) setPaid(evOf(old), true); // …e refaz com o valor/conta/data novos
+    } else {
       state.entries.push(en);
-      if (!en.cardId && en.date <= todayStr()) { // já aconteceu: entra como pago e ajusta o saldo
-        const ev = { key: 'e:' + en.id, kind: en.kind, amount: en.amount, accountId: en.accountId };
-        setPaid(ev, true);
-      }
+      if (!en.cardId && en.date <= todayStr()) setPaid(evOf(en), true); // já aconteceu: entra como pago e ajusta o saldo
     }
     save(); closeSheet(); render(); toast(en.cardId ? 'Compra adicionada à fatura' : 'Lançamento salvo');
   } else if (type === 'recurring') {
-    const amount = parseMoney(d.amount); if (!amount) return alert('Informe um valor.');
+    const amount = posMoney(d.amount); if (amount === null) return;
     const r = { id: d.id || uid(), kind: d.kind, name: d.name.trim(), amount, day: Math.min(31, Math.max(1, +d.day || 1)), category: d.category, start: d.start || ymOf(todayStr()), end: d.end || null, accountId: d.accountId || null };
     const old = state.recurring.find(x => x.id === r.id);
     old ? Object.assign(old, r) : state.recurring.push(r);
     save(); closeSheet(); render(); toast('Conta fixa salva');
   } else if (type === 'card') {
-    const c = { id: d.id || uid(), name: d.name.trim(), last4: d.last4.trim(), color: d.color, limit: parseMoney(d.limit), closingDay: Math.min(31, Math.max(1, +d.closingDay)), dueDay: Math.min(31, Math.max(1, +d.dueDay)) };
+    const limit = (d.limit || '').trim() ? posMoney(d.limit, 'o limite') : 0; if (limit === null) return; // limite é opcional
+    const c = { id: d.id || uid(), name: d.name.trim(), last4: d.last4.trim(), color: d.color, limit, closingDay: Math.min(31, Math.max(1, +d.closingDay)), dueDay: Math.min(31, Math.max(1, +d.dueDay)) };
     const old = state.cards.find(x => x.id === c.id);
     old ? Object.assign(old, c) : state.cards.push(c);
     if (!old) { ui.cardIdx = state.cards.length - 1; ui.cardYm = null; }
     save(); closeSheet(); render(); toast('Cartão salvo');
   } else if (type === 'override') {
-    state.overrides[d.key] = parseMoney(d.amount); save(); closeSheet(); render(); toast('Valor do mês atualizado');
+    const v = posMoney(d.amount); if (v === null) return;
+    state.overrides[d.key] = v; save(); closeSheet(); render(); toast('Valor do mês atualizado');
   } else if (type === 'balance') {
     state.profile.balance = parseMoney(d.balance); save(); closeSheet(); render(); toast('Saldo atualizado');
   } else if (type === 'account') {
@@ -893,8 +944,10 @@ document.addEventListener('submit', e => {
   }
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) settlePaidAdj(); });
 
 document.addEventListener('DOMContentLoaded', () => {
+  settlePaidAdj();
   if (typeof cleanupState === 'function') cleanupState();
   if (typeof rideFromLink === 'function') rideFromLink(); // atalho do iPhone: registra a corrida antes de pedir PIN
   const go = () => typeof lockGate === 'function' ? lockGate(() => render()) : render();
