@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '26 · login no app instalado (web.app)';
+const APP_VERSION = '27 · design: tokens e tela inicial';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -374,77 +374,88 @@ function viewHome() {
   const toRecv = evs.filter(e => !e.paid && e.kind === 'income');
   const paid = evs.filter(e => e.paid && e.kind === 'expense');
   const sum = a => a.reduce((s, e) => s + e.amount, 0);
-  const upcoming = [...late, ...toPay, ...eventsOf(ymAdd(ym, 1)).filter(e => !e.paid && e.kind === 'expense')].slice(0, 6);
+  const upcoming = [...late, ...toPay, ...eventsOf(ymAdd(ym, 1)).filter(e => !e.paid && e.kind === 'expense')].slice(0, 5);
   const empty = !state.cards.length && !state.recurring.length && !state.entries.length && !state.accounts.length;
+  const accs = hasAccounts();
 
   const cardsHtml = state.cards.length ? `<div class="cc-strip">${state.cards.map((c, i) => {
     const inv = invoice(c, openInvoiceYm(c)), used = cardUsed(c), pct = c.limit ? Math.min(100, used / c.limit * 100) : 0;
     return `<button class="cc-mini" data-action="open-card" data-i="${i}">
       <div class="row small"><span class="mc"><i></i><i></i></span><span class="grow">${esc(c.name)}${c.last4 ? ' · ' + esc(c.last4) : ''}</span></div>
-      <div class="label" style="margin-top:12px">Fatura aberta</div><div class="mid">${money(inv.total)}</div>
+      <div class="label">Fatura aberta</div><div class="mid">${money(inv.total)}</div>
       <div class="small">Vence ${shortDate(inv.due)} · melhor compra dia ${bestBuyDay(c)}</div>
-      ${c.limit ? `<div class="bar"><i style="width:${pct}%"></i></div><div class="small" style="margin-top:6px">Disponível ${money(c.limit - used)}</div>` : ''}
+      ${c.limit ? `<div class="bar"><i style="width:${pct}%"></i></div><div class="small">Disponível ${money(c.limit - used)}</div>` : ''}
     </button>`;
-  }).join('')}</div>` : `<div class="card empty">Nenhum cartão ainda.<div class="btns"><button class="btn outline" data-action="new" data-kind="card">Adicionar cartão</button></div></div>`;
+  }).join('')}</div>` : card(`<div class="empty">Nenhum cartão ainda.<div class="btns"><button class="btn outline" data-action="new" data-kind="card">Adicionar cartão</button></div></div>`);
+
+  // 1) Saldo: a peça principal da tela
+  const balance = card(`
+    <div class="bal-top"><span class="lbl">${accs ? 'Saldo disponível' : 'Meu saldo'}${accs ? ` · ${state.accounts.length} ${state.accounts.length > 1 ? 'contas' : 'conta'}` : ''}</span>
+      ${accs ? '' : '<button class="text-btn" data-action="edit-balance">Atualizar</button>'}
+      <button class="icon-btn" data-action="toggle-hide" aria-label="${state.hidden ? 'Mostrar valores' : 'Ocultar valores'}">${ic(state.hidden ? 'eyeoff' : 'eye')}</button></div>
+    <div class="bal-value ${bal < 0 ? 'neg' : ''}">${money(bal)}</div>
+    <div class="bal-proj">Previsto para ${shortDate(mkDate(ym, dim(ym)))}: <b class="${endBal < 0 ? 'neg' : ''}">${money(endBal)}</b></div>
+    ${accs ? `<div class="bal-accs">${state.accounts.map(a => `<button class="bal-acc" data-action="edit-acc" data-id="${a.id}">${bankDot(a.bank)}<span class="grow">${esc(a.name)}</span><b class="${accBal(a) < 0 ? 'neg' : ''}">${money(accBal(a))}</b></button>`).join('')}</div>` : ''}
+  `, 'bal-card');
+
+  // 2) Ações rápidas logo abaixo do saldo
+  const quick = `<div class="quick">
+    <button data-action="new" data-kind="expense"><span class="sq">${ic('expense')}</span>Despesa</button>
+    <button data-action="new" data-kind="income"><span class="sq">${ic('income')}</span>Receita</button>
+    ${accs ? `<button data-action="import"><span class="sq">${ic('upload')}</span>Importar extrato</button>` : ''}
+    <button data-action="new" data-kind="recurring"><span class="sq">${ic('repeat')}</span>Conta fixa</button>
+    <button data-tab="cal"><span class="sq">${ic('calendar')}</span>Calendário</button>
+    <button data-action="new" data-kind="card"><span class="sq">${ic('card')}</span>Cartão</button>
+  </div>`;
+
+  // 3) O que vence em seguida (vencidos primeiro, com faixa de alerta)
+  const next = `${late.length ? `<button class="alert-strip" data-action="go-pay">${ic('warn')}<span class="grow"><b>${late.length} ${late.length > 1 ? 'contas vencidas' : 'conta vencida'}</b> · ${money(sum(late))}</span>${ic('right', 'chev')}</button>` : ''}
+    ${card(upcoming.length ? upcoming.map(e => itemRow(e)).join('') : `<div class="empty">Nada pendente por enquanto. Quando cadastrar contas fixas e cartões, os vencimentos aparecem aqui.</div>`)}`;
+
+  // 4) Resumo do mês
+  const summary = card(`
+    <div class="month-sum">
+      <button data-action="go-pay"><div class="k">A receber</div><div class="v pos">${money(sum(toRecv))}</div></button>
+      <button data-action="go-pay"><div class="k">A pagar</div><div class="v ${late.length ? 'neg' : ''}">${money(sum(toPay) + sum(late))}</div></button>
+      <button data-action="go-pay"><div class="k">Pago</div><div class="v">${money(sum(paid))}</div></button>
+    </div>
+    <div class="sep"></div>
+    <button class="mv-row" data-action="ext-go" data-v="conta"><span class="ico">${ic('pix')}</span><span class="grow"><span class="t">Conta corrente</span><span class="small">Pix, débito, transferências e boletos</span></span>${ic('right', 'chev')}</button>
+    <div class="kv"><span class="grow">Entradas</span><b class="pos">${money(cs.in)}</b></div>
+    <div class="kv"><span class="grow">Saídas</span><b>${money(cs.out)}</b></div>
+    <div class="kv"><span class="grow">Pagamento de faturas</span><b>${money(cs.fatura)}</b></div>
+    <div class="sep"></div>
+    <button class="mv-row" data-action="ext-go" data-v="credito"><span class="ico">${ic('card')}</span><span class="grow"><span class="t">Cartão de crédito</span><span class="small">Faturas que vencem em ${monthLabel(ym)}</span></span><b>${money(credit)}</b>${ic('right', 'chev')}</button>
+  `);
 
   return `
   <header class="header"><div class="wrap">
     <button class="avatar-btn" data-tab="profile" aria-label="Perfil">${avatarHtml()}</button>
-    <button data-tab="profile" style="text-align:left"><h1>Olá, ${esc(name)}</h1><div class="sub">${dayLabel(t)}</div></button>
+    <button class="home-hello" data-tab="profile"><h1>Olá, ${esc(name)}</h1><span class="sub">${dayLabel(t)}</span></button>
     <div class="spacer"></div>
     <span id="sync-ind"></span>
-    <button class="icon-btn" data-action="toggle-hide" aria-label="Mostrar/ocultar valores">${ic(state.hidden ? 'eyeoff' : 'eye')}</button>
   </div></header>
   <div class="hero"><div class="wrap">
     <div class="cols">
       <div>
-        ${card(`
-          <div class="card-head">${ic('wallet')}<span class="grow">${hasAccounts() ? 'Saldo nas contas' : 'Meu saldo'}</span><button class="small" data-action="${hasAccounts() ? 'import' : 'edit-balance'}" style="color:var(--navy);font-weight:600">${hasAccounts() ? 'Importar extrato' : 'Atualizar'}</button></div>
-          <div class="label">${hasAccounts() ? 'Total em ' + state.accounts.length + (state.accounts.length > 1 ? ' contas' : ' conta') : 'Saldo em conta hoje'}</div>
-          <div class="big ${bal < 0 ? 'neg' : ''}">${money(bal)}</div>
-          ${hasAccounts() ? state.accounts.map(a => `<button class="row" data-action="edit-acc" data-id="${a.id}" style="width:100%;margin-top:10px">${bankDot(a.bank)}<span class="grow small" style="text-align:left">${esc(a.name)}</span><span class="strong ${accBal(a) < 0 ? 'neg' : ''}">${money(accBal(a))}</span></button>`).join('') : ''}
-          <div class="sep"></div>
-          <div class="row"><span class="grow small">Previsto para ${shortDate(mkDate(ym, dim(ym)))}</span><span class="mid ${endBal < 0 ? 'neg' : ''}">${money(endBal)}</span></div>
-          <div class="row" style="margin-top:8px"><span class="grow small">A receber no mês</span><span class="strong pos">${money(sum(toRecv))}</span></div>
-          <div class="row" style="margin-top:6px"><span class="grow small">A pagar no mês</span><span class="strong">${money(sum(toPay) + sum(late))}</span></div>
-        `)}
-        <div class="quick">
-          <button data-action="new" data-kind="expense"><span class="sq">${ic('expense')}</span>Despesa</button>
-          <button data-action="new" data-kind="income"><span class="sq">${ic('income')}</span>Receita</button>
-          <button data-action="new" data-kind="recurring"><span class="sq">${ic('repeat')}</span>Conta fixa</button>
-          <button data-action="new" data-kind="card"><span class="sq">${ic('card')}</span>Cartão</button>
-          <button data-tab="cal"><span class="sq">${ic('calendar')}</span>Calendário</button>
-        </div>
+        ${balance}
+        ${quick}
         ${empty ? card(`<div class="card-head">${ic('sparkle')}<span class="grow strong">Comece por aqui</span></div>
-          <p class="small" style="line-height:1.5">Cadastre seus cartões (com dia de fechamento e vencimento), suas contas fixas e seu salário. O calendário calcula sozinho quanto sobra em cada dia do mês.</p>
+          <p class="small">Cadastre seus cartões (com dia de fechamento e vencimento), suas contas fixas e seu salário. O calendário calcula sozinho quanto sobra em cada dia do mês.</p>
           <div class="btns"><button class="btn primary" data-action="onboard">Configurar agora</button><button class="btn outline" data-action="demo">Ver exemplo</button></div>`) : ''}
-        <div class="section-title">Movimentação de ${monthLabel(ym)}</div>
-        ${card(`
-          <button class="row" data-action="ext-go" data-v="conta" style="width:100%;text-align:left"><span style="color:var(--orange)">${ic('pix')}</span><span class="grow"><span class="strong">Conta corrente</span><br><span class="small">Pix, débito, transferências e boletos</span></span>${ic('right', 'chev')}</button>
-          <div class="row" style="margin-top:10px"><span class="grow small">Entradas</span><b class="pos">${money(cs.in)}</b></div>
-          <div class="row" style="margin-top:6px"><span class="grow small">Saídas</span><b>${money(cs.out)}</b></div>
-          <div class="row" style="margin-top:6px"><span class="grow small">Pagamento de faturas</span><b>${money(cs.fatura)}</b></div>
-          <div class="sep"></div>
-          <button class="row" data-action="ext-go" data-v="credito" style="width:100%;text-align:left"><span style="color:var(--orange)">${ic('card')}</span><span class="grow"><span class="strong">Cartão de crédito</span><br><span class="small">Faturas que vencem em ${monthLabel(ym)}</span></span><b>${money(credit)}</b>${ic('right', 'chev')}</button>
-        `)}
-        ${typeof homeBillsHtml === 'function' ? homeBillsHtml() : ''}
-        <div class="section-title">Meus compromissos de ${monthLabel(ym)}</div>
-        ${card(`
-          ${linkRow('warn', 'Vencidos', `<span class="${late.length ? 'neg' : ''}">${money(sum(late))}</span>`, 'go-pay')}
-          ${linkRow('barcode', 'A vencer', money(sum(toPay)), 'go-pay')}
-          ${linkRow('check', 'Pagos', money(sum(paid)), 'go-pay')}
-        `, '')}
+        <div class="section-title"><span class="grow">A seguir</span><button class="more" data-action="go-pay">Ver todos</button></div>
+        ${next}
       </div>
       <div>
-        <div class="section-title" style="margin-top:14px">Cartões</div>
+        <div class="section-title">Resumo de ${monthLabel(ym)}</div>
+        ${summary}
+        ${typeof homeBillsHtml === 'function' ? homeBillsHtml() : ''}
+        <div class="section-title">Cartões</div>
         ${cardsHtml}
-        <div class="section-title">Próximos vencimentos</div>
-        ${card(upcoming.length ? upcoming.map(e => itemRow(e)).join('') : `<div class="empty">Nada pendente por enquanto 🎉</div>`)}
       </div>
     </div>
   </div></div>`;
 }
-
 function viewCal() {
   const ym = ui.calYm, t = todayStr();
   const evs = eventsOf(ym), proj = projectionMap(ym);
