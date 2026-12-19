@@ -1,6 +1,6 @@
 // Network-first: sempre tenta a versão mais nova; sem internet, usa o cache.
 // O HTML pede os arquivos com ?v=N: o cache guarda pela URL sem a query e a busca ignora a query (ignoreSearch).
-const CACHE = 'planner-v24';
+const CACHE = 'planner-v25';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'banks.js', 'extras.js', 'lock.js', 'sync.js', 'manifest.webmanifest',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png',
   // bibliotecas locais: importar extrato/fatura (PDF, Excel) e login com Google funcionam também sem internet
@@ -17,6 +17,7 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
+  if (url.pathname.includes('/__/')) return; // páginas de login do Firebase (/__/auth/…): sempre direto da rede, nunca do cache
   e.respondWith(
     fetch(e.request.url, { cache: 'no-cache' }).then(res => { // ignora o cache HTTP: sempre a versão mais nova
       if (res.ok && !url.searchParams.has('corrida')) { const copy = res.clone(); e.waitUntil(caches.open(CACHE).then(c => c.put(bare(e.request.url), copy))); } // espera gravar no cache

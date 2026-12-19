@@ -383,6 +383,7 @@ function loginHtml() {
   const top = `<div class="lock-top"><div class="lock-brand">${ic('lock')}<span>Planner</span></div>
     <div class="lock-user"><div class="avatar">${state.profile.photo && PHOTO_RE.test(state.profile.photo) ? `<span class="avatar" style="width:48px;height:48px;background-image:url(${state.profile.photo})"></span>` : ic('user')}</div><div><div class="lock-name">${lg.step === 'gpass' ? 'Quase lá' : 'Bem-vindo'}</div><div class="lock-sub">${lg.step === 'gpass' ? esc(lg.g.email) : 'Seu planner financeiro no Mac e no iPhone'}</div></div></div></div>`;
   if (lg.step === 'gpass') return top + `<form class="lock-mid" data-loginform="gpass">
+      <div class="login-alert" id="login-alert" hidden></div>
       <h2>Senha do planner</h2>
       <p>Ela criptografa os seus dados. Use a <b>mesma senha em todos os aparelhos</b>. Primeira vez? Crie uma agora e anote: ela não pode ser recuperada.</p>
       ${field('Senha do planner (mínimo 8 caracteres)', `<input name="pass" type="password" minlength="8" autocomplete="current-password" required>`)}
@@ -391,26 +392,33 @@ function loginHtml() {
       <div class="msg" id="login-msg"></div></form>`;
   const up = lg.mode === 'up';
   return top + `<form class="lock-mid" data-loginform="${up ? 'signup' : 'email'}">
+      <div class="login-alert" id="login-alert" hidden></div>
       <div class="seg" style="margin-bottom:4px"><button type="button" class="${up ? '' : 'on'}" data-login="mode-in">Entrar</button><button type="button" class="${up ? 'on' : ''}" data-login="mode-up">Criar conta</button></div>
       <p>${up ? 'Primeira vez? Crie a conta uma vez só e use a mesma no Mac e no iPhone.' : 'Use a mesma conta no Mac e no iPhone para ver tudo igual nos dois.'}</p>
-      <button type="button" class="btn google" style="flex:none" data-login="google">${ic('google')} Continuar com Google</button>
+      <button type="button" class="btn google" style="flex:none" data-login="google">${ic('google')} ${lg.alert ? 'Tentar de novo com Google' : 'Continuar com Google'}</button>
+      <button type="button" class="btn ghost" style="flex:none" id="login-cancel" data-login="cancel" hidden>Cancelar</button>
       <div class="or">ou com e-mail</div>
       ${field('E-mail', `<input name="email" type="email" autocomplete="username" required>`)}
       ${field('Senha do planner (mínimo 8 caracteres)', `<input name="pass" type="password" minlength="8" autocomplete="${up ? 'new-password' : 'current-password'}" required>`)}
       ${up ? field('Repita a senha', `<input name="pass2" type="password" minlength="8" autocomplete="new-password" required>`) + '<p class="small" style="font-size:12px;line-height:1.5"><b>Anote a senha:</b> ela criptografa seus dados e não pode ser recuperada.</p>' : ''}
       <button class="btn primary" style="flex:none">${up ? 'Criar conta' : 'Entrar com e-mail'}</button>
-      <div class="msg" id="login-msg"></div></form>`;
+      <div class="msg" id="login-msg"></div>
+      <details class="login-log"><summary>Diagnóstico do login</summary><pre id="login-log">${esc(loginLogText())}</pre></details></form>`;
 }
 function showLogin(onOk) {
-  ui.gate = true; lg.onOk = onOk; lg.step = 'start'; lg.g = null;
-  $('#view').innerHTML = ''; closeSheet();
+  ui.gate = true; lg.onOk = onOk; lg.step = 'start'; lg.g = null; lg.alert = null;
+  try { const g = JSON.parse(sessionStorage.getItem(GPASS_KEY)); if (g && g.uid && g.refresh) { lg.g = g; lg.step = 'gpass'; logLogin('retomando "Quase lá" de ' + g.email); } } catch {}
+  $('#view').innerHTML = ''; closeSheet(); // só a tela: os dados deste aparelho continuam intactos
   let el = $('#login');
   if (!el) { el = document.createElement('div'); el.id = 'login'; el.className = 'lock login'; document.body.appendChild(el); }
   el.innerHTML = loginHtml();
+  fbCompat().catch(() => {}); // pré-carrega o SDK: no toque o popup abre na hora
 }
-const paintLogin = () => { const el = $('#login'); if (el) el.innerHTML = loginHtml(); };
+const paintLogin = () => { const el = $('#login'); if (!el) return; el.innerHTML = loginHtml(); if (lg.alert) loginAlert(lg.alert.msg, lg.alert.code); };
 const loginMsg = (m, bad) => { const el = $('#login-msg'); if (el) el.innerHTML = bad ? `<span class="neg">${esc(m)}</span>` : esc(m); };
 function loginDone(remote) {
+  sessionStorage.removeItem(GPASS_KEY); sessionStorage.removeItem(LGLOG_KEY);
+  if (GAUTH.auth) GAUTH.auth.signOut().catch(() => {}); // a sessão fica com o app (tokens próprios), não com o SDK
   const el = $('#login'); if (el) el.remove();
   ui.gate = false;
   const cb = lg.onOk; lg.onOk = null;
@@ -431,7 +439,14 @@ async function connectAccount(c) {
     localStorage.setItem(STORE, JSON.stringify(state)); sy.applying = false;
     c.rev = remote.rev; c.metaTime = remote.time; c.sentSeq = curSeq(); saveSyncCfg(c);
     if (hasLocal || !remote.app) bumpSeq(); // junta o que já havia aqui / converte a nuvem para o formato novo
-  } else { c.sentSeq = curSeq(); saveSyncCfg(c); bumpSeq(); }
+  } else {
+    const n = state.entries.length + state.recurring.length + state.cards.length;
+    if (!confirm(`A conta ${c.email} ainda não tem nenhum dado na nuvem.\n\nSe você já usa o planner em outro aparelho, toque em Cancelar: provavelmente entrou com outra conta.\n\nOK = começar esta conta com os dados deste aparelho (${n} itens).`)) {
+      saveSyncCfg(null);
+      throw Object.assign(new Error('Login cancelado: nada foi enviado e os dados deste aparelho continuam aqui.'), { code: 'planner/conta-vazia' });
+    }
+    c.sentSeq = curSeq(); saveSyncCfg(c); bumpSeq();
+  }
   await syncNow('login');
   if (sy.err) throw new Error(sy.err);
   return remote;
@@ -457,28 +472,96 @@ async function loginEmail(email, pass, create) {
 function loadScript(src) {
   return new Promise((ok, err) => { if (document.querySelector(`script[src="${src}"]`)) return ok(); const s = document.createElement('script'); s.src = src; const f = src.split('/').pop(); if (FB_SRI[f]) s.integrity = FB_SRI[f]; s.onload = ok; s.onerror = () => err(new Error('Sem internet para carregar o login do Google.')); document.head.appendChild(s); });
 }
-async function fbCompat() {
-  await loadScript(FB_SDK + 'firebase-app-compat.js'); await loadScript(FB_SDK + 'firebase-auth-compat.js');
-  if (!firebase.apps.length) firebase.initializeApp({ apiKey: DEFAULT_FB.apiKey, authDomain: DEFAULT_FB.projectId + '.firebaseapp.com', projectId: DEFAULT_FB.projectId });
-  return firebase.auth();
+// ---------- Login com Google ----------
+// Regras para funcionar no iPhone (Safari e app instalado):
+//  - o SDK é pré-carregado quando a tela de login aparece; no toque, o popup é aberto NA HORA (sem nenhum await
+//    antes), senão o iOS considera que a janela não veio do gesto e o retorno nunca chega;
+//  - no app instalado (tela cheia) o popup não volta: vai direto por redirecionamento;
+//  - o domínio de autenticação é o próprio endereço do app quando ele roda no Firebase Hosting
+//    (planner-sync-f5219.web.app): mesmo site, sem armazenamento particionado pelo Safari;
+//  - tempo limite de 25 s e botão Cancelar: a tela nunca fica parada em "Abrindo o Google…".
+const GAUTH = { auth: null, loading: null };
+const authHost = () => /\.(web\.app|firebaseapp\.com)$/.test(location.hostname) ? location.host : DEFAULT_FB.projectId + '.firebaseapp.com';
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const GPASS_KEY = 'planner.gpass', LGLOG_KEY = 'planner.loginlog';
+function logLogin(m) {
+  const l = (() => { try { return JSON.parse(sessionStorage.getItem(LGLOG_KEY)) || []; } catch { return []; } })();
+  l.push(new Date().toLocaleTimeString('pt-BR') + ' ' + m); while (l.length > 40) l.shift();
+  sessionStorage.setItem(LGLOG_KEY, JSON.stringify(l));
+  const el = $('#login-log'); if (el) el.textContent = l.join('\n');
 }
-async function loginGoogle() {
-  loginMsg('Abrindo o Google…');
-  const auth = await fbCompat();
-  await auth.setPersistence(firebase.auth.Auth.Persistence.NONE); // a sessão fica com o app, não com o SDK
-  const prov = new firebase.auth.GoogleAuthProvider(); prov.setCustomParameters({ prompt: 'select_account' });
-  let res;
-  try { res = await auth.signInWithPopup(prov); }
-  catch (e) {
-    if (/popup-blocked|operation-not-supported|web-storage-unsupported/.test(e.code || '')) { sessionStorage.setItem('planner.gredirect', '1'); return auth.signInWithRedirect(prov); }
-    throw e;
+const loginLogText = () => { try { return (JSON.parse(sessionStorage.getItem(LGLOG_KEY)) || []).join('\n'); } catch { return ''; } };
+function fbCompat() {
+  if (GAUTH.auth) return Promise.resolve(GAUTH.auth);
+  return GAUTH.loading ||= (async () => {
+    logLogin('carregando o SDK do Google…');
+    await loadScript(FB_SDK + 'firebase-app-compat.js'); await loadScript(FB_SDK + 'firebase-auth-compat.js');
+    if (!firebase.apps.length) firebase.initializeApp({ apiKey: DEFAULT_FB.apiKey, authDomain: authHost(), projectId: DEFAULT_FB.projectId });
+    const auth = firebase.auth();
+    // SESSION: a sessão do Google sobrevive a um recarregamento da aba na volta do popup/redirect (some ao fechar o app)
+    await auth.setPersistence(firebase.auth.Auth.Persistence.SESSION);
+    auth.onAuthStateChanged(u => { if (u && $('#login') && lg.step === 'start') { logLogin('sessão do Google encontrada: ' + (u.email || '')); googleUser(u); } });
+    GAUTH.auth = auth;
+    logLogin(`SDK pronto · domínio ${authHost()} · ${isStandalone() ? 'app instalado' : 'navegador'}`);
+    return auth;
+  })().catch(e => { GAUTH.loading = null; logLogin('falha ao carregar o SDK: ' + (e.code || e.message)); throw e; });
+}
+const googleProvider = () => { const p = new firebase.auth.GoogleAuthProvider(); p.setCustomParameters({ prompt: 'select_account' }); return p; };
+function setGoogleBusy(on) {
+  lg.busy = on;
+  const b = $('#login [data-login="google"]'); if (b) b.disabled = on;
+  const c = $('#login-cancel'); if (c) c.hidden = !on;
+}
+function googleRedirect(auth) {
+  logLogin('indo para o Google por redirecionamento');
+  loginMsg('Indo para o Google…');
+  return auth.signInWithRedirect(googleProvider()).catch(loginFail);
+}
+// Chamado direto do toque: nada de await antes do signInWithPopup
+function startGoogle() {
+  loginAlert(null);
+  const auth = GAUTH.auth;
+  if (!auth) { // SDK ainda chegando (primeiro acesso, internet lenta): não dá para abrir no gesto
+    loginMsg('Preparando o login do Google… toque de novo em instantes.');
+    fbCompat().then(() => loginMsg('Pronto: toque em Continuar com Google.'), loginFail);
+    return;
   }
-  return googleUser(res.user);
+  if (isStandalone()) return googleRedirect(auth);
+  logLogin('abrindo a janela do Google');
+  const popup = auth.signInWithPopup(googleProvider());
+  setGoogleBusy(true); loginMsg('Abrindo o Google…');
+  let timer;
+  const timeout = new Promise((_, rej) => { timer = setTimeout(() => rej(Object.assign(new Error('O Google não respondeu. Toque em Tentar de novo ou abra o app no Safari.'), { code: 'planner/tempo-esgotado' })), 25000); });
+  const cancel = new Promise((_, rej) => { lg.cancel = () => rej(Object.assign(new Error('Login com Google cancelado. Nada foi alterado.'), { code: 'planner/cancelado' })); });
+  Promise.race([popup, timeout, cancel])
+    .then(res => { logLogin('Google respondeu: ' + (res.user && res.user.email)); return googleUser(res.user); })
+    .catch(e => {
+      if (/popup-blocked|operation-not-supported|web-storage-unsupported/.test(e.code || '')) { logLogin('popup indisponível (' + e.code + ')'); return googleRedirect(auth); }
+      loginFail(e);
+    })
+    .finally(() => { clearTimeout(timer); lg.cancel = null; setGoogleBusy(false); });
+}
+function loginFail(e) {
+  console.error(e);
+  logLogin('erro: ' + (e.code || '') + ' ' + (e.message || e));
+  loginMsg('');
+  loginAlert(authErr(e), e.code || '');
+  setGoogleBusy(false);
+}
+// Erro fica numa caixa fixa no topo do formulário (com o código), até a próxima tentativa
+function loginAlert(msg, code) {
+  lg.alert = msg ? { msg, code } : null;
+  const el = $('#login-alert'); if (!el) return;
+  el.hidden = !msg;
+  el.innerHTML = msg ? `<b>Não deu para entrar.</b> ${esc(msg)}${code ? `<div class="code">código: ${esc(code)}</div>` : ''}` : '';
 }
 async function googleUser(u) {
+  if (lg.step === 'gpass' && lg.g && lg.g.uid === u.uid) return;
   const tok = await u.getIdTokenResult();
   lg.g = { email: (u.email || '').toLowerCase(), uid: u.uid, idToken: tok.token, refresh: u.refreshToken, exp: new Date(tok.expirationTime).getTime() - 60000 };
-  lg.step = 'gpass'; paintLogin();
+  sessionStorage.setItem(GPASS_KEY, JSON.stringify(lg.g)); // recarregou na volta do Google? retoma no "Quase lá"
+  logLogin('conta Google confirmada: ' + lg.g.email);
+  lg.step = 'gpass'; loginAlert(null); paintLogin();
 }
 async function loginGooglePass(pass) {
   const g = lg.g, { encKey } = await deriveSecrets(g.email, pass);
@@ -486,7 +569,7 @@ async function loginGooglePass(pass) {
 }
 const authErr = e => {
   const c = e.code || e.message || '';
-  return /popup-closed|cancelled-popup/.test(c) ? 'Login com Google cancelado.'
+  return /popup-closed|cancelled-popup|user-cancelled/.test(c) ? 'Você fechou a janela do Google antes de terminar. Nada foi alterado.'
     : /unauthorized-domain/.test(c) ? 'Este endereço ainda não está liberado para login com Google.'
     : /operation-not-allowed|OPERATION_NOT_ALLOWED/.test(c) ? 'Login com Google ainda não está ativado no Firebase.'
     : /network/.test(c) ? 'Sem internet. Tente de novo.'
@@ -500,23 +583,23 @@ document.addEventListener('submit', async e => {
   btn.disabled = true; loginMsg('Conectando…');
   if (f.dataset.loginform === 'signup' && d.pass !== d.pass2) { loginMsg('As duas senhas não são iguais.', true); btn.disabled = false; return; }
   try { const remote = f.dataset.loginform === 'gpass' ? await loginGooglePass(d.pass) : await loginEmail(d.email, d.pass, f.dataset.loginform === 'signup'); loginDone(remote); }
-  catch (err) { console.error(err); loginMsg(authErr(err), true); btn.disabled = false; }
+  catch (err) { loginFail(err); btn.disabled = false; }
 }, true);
-document.addEventListener('click', async e => {
+document.addEventListener('click', e => {
   const b = e.target.closest('[data-login]'); if (!b) return;
   e.stopImmediatePropagation();
-  if (b.dataset.login === 'back') { lg.step = 'start'; lg.g = null; return paintLogin(); }
+  if (b.dataset.login === 'back') { lg.step = 'start'; lg.g = null; sessionStorage.removeItem(GPASS_KEY); if (GAUTH.auth) GAUTH.auth.signOut().catch(() => {}); return paintLogin(); }
   if (b.dataset.login === 'mode-in' || b.dataset.login === 'mode-up') { lg.mode = b.dataset.login === 'mode-up' ? 'up' : 'in'; return paintLogin(); }
-  try { b.disabled = true; await loginGoogle(); }
-  catch (err) { console.error(err); loginMsg(authErr(err), true); }
-  finally { b.disabled = false; }
+  if (b.dataset.login === 'cancel') { logLogin('cancelado pelo usuário'); return lg.cancel && lg.cancel(); }
+  if (b.dataset.login === 'google') startGoogle(); // síncrono: o popup sai dentro do toque
 }, true);
-// volta do login do Google por redirecionamento (quando o navegador bloqueia a janela)
-document.addEventListener('DOMContentLoaded', async () => {
-  if (!sessionStorage.getItem('planner.gredirect')) return;
-  sessionStorage.removeItem('planner.gredirect');
-  try { const auth = await fbCompat(); const r = await auth.getRedirectResult(); if (r && r.user && $('#login')) await googleUser(r.user); }
-  catch (err) { loginMsg(authErr(err), true); }
+// Na abertura, sem conta conectada: sempre confere se está voltando de um redirecionamento do Google
+// (sem depender de marcador), e pré-carrega o SDK para o toque abrir o popup na hora.
+document.addEventListener('DOMContentLoaded', () => {
+  const c = syncCfg(); if (c && c.uid) return;
+  fbCompat().then(auth => auth.getRedirectResult()).then(r => {
+    if (r && r.user) { logLogin('voltou do redirecionamento: ' + r.user.email); if ($('#login')) return googleUser(r.user); }
+  }).catch(e => { if (!/no-auth-event|null-user/.test(e.code || '')) loginFail(e); });
 });
 
 // ================= Backup em arquivo (criptografado) =================

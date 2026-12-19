@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '24 · sincronização (etapa 1.5)';
+const APP_VERSION = '25 · login com Google no iPhone';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
