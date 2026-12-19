@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '34 · design: folhas e campos';
+const APP_VERSION = '35 · design: calendário, contas mensais e menu';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -467,7 +467,7 @@ function viewCal() {
   for (let d = 1; d <= dim(ym); d++) {
     const ds = mkDate(ym, d), list = byDay[ds] || [], b = proj[ds];
     const dots = list.slice(0, 4).map(e => `<span class="dot ${e.paid ? 'done' : e.kind === 'income' ? 'inc' : ds < t ? 'late' : ''}"></span>`).join('');
-    cells += `<button class="d ${ds === t ? 'today' : ''} ${ds === ui.calSel ? 'sel' : ''}" data-day="${ds}">
+    cells += `<button class="d ${ds === t ? 'today' : ''} ${ds === ui.calSel ? 'sel' : ''}" data-day="${ds}" aria-pressed="${ds === ui.calSel}"${ds === t ? ' aria-current="date"' : ''}>
       <span class="n">${d}</span><span class="dots">${dots}</span>
       ${b !== undefined ? `<span class="b ${b < 0 ? 'neg' : ''}">${shortMoney(b)}</span>` : ''}
     </button>`;
@@ -478,30 +478,33 @@ function viewCal() {
   const sel = ymOf(ui.calSel) === ym ? ui.calSel : null;
   const selList = sel ? (byDay[sel] || []) : [];
   return `${pageTitle('Calendário')}
-  <div class="wrap"><div class="cols">
+  <div class="wrap cal-page"><div class="cols">
     <div>
       ${card(`
-        <div class="monthnav">
+        <div class="monthnav month-pill">
           <button class="icon-btn" data-action="cal-prev" aria-label="Mês anterior">${ic('left')}</button>
           <h2>${monthYear(ym)}</h2>
           <button class="icon-btn" data-action="cal-next" aria-label="Próximo mês">${ic('right')}</button>
         </div>
         <div class="cal">${['D', 'S', 'T', 'Q', 'Q', 'S', 'S'].map(w => `<div class="wd">${w}</div>`).join('')}${cells}</div>
-        <div class="legend"><span><i style="background:var(--orange)"></i>A pagar</span><span><i style="background:var(--green)"></i>A receber</span><span><i style="background:var(--red)"></i>Vencido</span><span><i style="background:#C4C5CC"></i>Pago</span><span>Número = saldo previsto</span></div>
+        <div class="legend"><span><i class="pay"></i>A pagar</span><span><i class="inc"></i>A receber</span><span><i class="late"></i>Vencido</span><span><i class="done"></i>Pago</span><span>Número = saldo previsto</span></div>
       `)}
     </div>
     <div>
       ${card(`
-        <div class="row"><span class="grow small">Entradas do mês</span><span class="strong pos">${money(inc)}</span></div>
-        <div class="row" style="margin-top:8px"><span class="grow small">Saídas do mês</span><span class="strong">${money(exp)}</span></div>
-        ${endBal !== undefined ? `<div class="sep"></div><div class="row"><span class="grow small">Saldo previsto no fim do mês</span><span class="mid ${endBal < 0 ? 'neg' : ''}">${money(endBal)}</span></div>` : ''}
+        ${endBal !== undefined ? `<div class="sum-lbl">Saldo previsto no fim de ${monthLabel(ym)}</div>
+        <div class="sum-value ${endBal < 0 ? 'neg' : ''}">${money(endBal)}</div><div class="sep"></div>` : ''}
+        <div class="month-sum">
+          <div><span class="k">${ic('income')} Entradas do mês</span><span class="v pos">${money(inc)}</span></div>
+          <div><span class="k">${ic('expense')} Saídas do mês</span><span class="v">${money(exp)}</span></div>
+        </div>
       `)}
       ${sel ? card(`
         <div class="card-head"><span class="grow strong">${dayLabel(sel)}</span></div>
-        ${proj[sel] !== undefined ? `<div class="small" style="margin-top:4px">Saldo previsto ao fim do dia: <b class="${proj[sel] < 0 ? 'neg' : ''}">${money(proj[sel])}</b></div>` : ''}
-        <div style="margin-top:6px">${selList.length ? selList.map(e => itemRow(e)).join('') : `<div class="empty">Nenhum lançamento neste dia.</div>`}</div>
+        ${proj[sel] !== undefined ? `<div class="kv"><span class="grow">Saldo previsto ao fim do dia</span><b class="${proj[sel] < 0 ? 'neg' : ''}">${money(proj[sel])}</b></div>` : ''}
+        <div class="mt-2">${selList.length ? selList.map(e => itemRow(e)).join('') : emptyState('calendar', 'Nada neste dia', 'Nenhum lançamento previsto para este dia.')}</div>
         <div class="btns"><button class="btn outline" data-action="new" data-kind="expense" data-date="${sel}">+ Despesa neste dia</button></div>
-      `) : ''}
+      `) : `<p class="note">Toque num dia do calendário para ver o que vence nele.</p>`}
     </div>
   </div></div>`;
 }

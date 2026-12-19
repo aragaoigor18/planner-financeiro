@@ -21,10 +21,10 @@ const MENU_ITEMS = [
 ];
 function viewMenu() {
   return `<div class="wrap menu-page">
-    <div class="row" style="gap:12px"><button class="avatar-btn" data-tab="profile" aria-label="Perfil">${avatarHtml()}</button>
-    <label class="search grow">${ic('search')}<input id="menu-q" type="search" placeholder="O que você procura?" autocomplete="off"></label></div>
+    <div class="row menu-head"><button class="avatar-btn" data-tab="profile" aria-label="Perfil">${avatarHtml()}</button>
+    <label class="search grow">${ic('search')}<input id="menu-q" type="search" placeholder="O que você procura?" aria-label="Buscar no menu" autocomplete="off"></label></div>
     <div class="tiles menu-tiles">${MENU_ITEMS.map(([k, l, i, kw]) => `<button class="tile" ${k[0] === '@' ? `data-action="menu-${k.slice(1)}"` : `data-tab="${k}"`} data-kw="${esc((l + ' ' + kw).toLowerCase())}">${ic(i)}<span>${l}</span></button>`).join('')}</div>
-    <div class="empty" id="menu-none" hidden>Nada encontrado.</div>
+    <div id="menu-none" hidden>${card(emptyState('search', 'Nada encontrado', 'Tente outra palavra, como fatura, backup ou corridas.'))}</div>
   </div>`;
 }
 document.addEventListener('input', e => {
@@ -87,17 +87,21 @@ function homeBillsYm() {
   const ym = ymOf(todayStr()), b = billsOf(ym);
   return b.bills.length && b.tot > b.done ? ym : ymAdd(ym, 1);
 }
+// Total pago × falta pagar: o mesmo bloco no Início e em Contas mensais
+const billsSummary = (tot, done) => `<span class="meter pay-meter"><i style="width:${tot ? Math.min(100, done / tot * 100) : 0}%"></i></span>
+  <div class="month-sum mt-3">
+    <div><span class="k">${ic('check')} Pago</span><span class="v pos">${money(done)}</span></div>
+    <div><span class="k">${ic('barcode')} Falta pagar</span><span class="v">${money(round2(tot - done))}</span></div>
+  </div>`;
 function homeBillsHtml() {
   if (!state.recurring.some(r => r.kind === 'expense') && !state.cards.length) return '';
   const ym = homeBillsYm(), { bills, cards, next, tot, done, nextTot } = billsOf(ym);
   const items = [...bills, ...cards].sort((a, b) => (a.paid - b.paid) || a.date.localeCompare(b.date));
   return `<div class="section-title">Contas mensais de ${monthLabel(ym)}</div>
-  ${card(`<button class="row" data-action="bills-go" data-ym="${ym}" style="width:100%;text-align:left"><span class="grow"><span class="label">Total do mês</span><br><span class="big" style="font-size:24px">${money(tot)}</span></span>${ic('right', 'chev')}</button>
-    <div class="bar"><i style="width:${tot ? Math.min(100, done / tot * 100) : 0}%;background:var(--green)"></i></div>
-    <div class="row" style="margin-top:10px"><span class="grow small">Pago</span><b class="pos">${money(done)}</b></div>
-    <div class="row" style="margin-top:6px"><span class="grow small">Falta pagar</span><b>${money(round2(tot - done))}</b></div>
+  ${card(`<button class="bills-head" data-action="bills-go" data-ym="${ym}"><span class="grow"><span class="sum-lbl">Total do mês</span><span class="sum-value">${money(tot)}</span></span>${ic('right', 'chev')}</button>
+    ${billsSummary(tot, done)}
     ${items.length ? '<div class="sep"></div>' + items.map(e => itemRow(e, { sub: e.type === 'card' ? 'Fatura do cartão' : 'Conta da casa' })).join('') : ''}
-    ${next.length ? `<div class="sep"></div><div class="row"><span class="grow small">Próximas faturas (fora do total)</span><b>${money(nextTot)}</b></div>${next.map(e => itemRow(e, { sub: 'Vence em ' + monthLabel(ymOf(e.date)) })).join('')}` : ''}
+    ${next.length ? `<div class="sep"></div><div class="kv"><span class="grow">Próximas faturas (fora do total)</span><b>${money(nextTot)}</b></div>${next.map(e => itemRow(e, { sub: 'Vence em ' + monthLabel(ymOf(e.date)) })).join('')}` : ''}
     <div class="btns"><button class="btn outline" data-action="bills-go" data-ym="${ym}">Ver contas mensais</button></div>`)}`;
 }
 function viewBills() {
@@ -106,23 +110,22 @@ function viewBills() {
   const have = new Set(state.recurring.map(r => norm(r.name)));
   const presets = BILL_PRESETS.filter(([n]) => !have.has(norm(n)));
   return `${pageTitle('Contas mensais', 'menu')}
-  <div class="wrap"><div class="cols"><div>
-    ${card(`<div class="monthnav"><button class="icon-btn" data-action="bill-prev">${ic('left')}</button><h2>${monthYear(ym)}</h2><button class="icon-btn" data-action="bill-next">${ic('right')}</button></div>
-      <div class="label">Total do mês</div><div class="big">${money(tot)}</div>
-      <div class="bar"><i style="width:${tot ? Math.min(100, done / tot * 100) : 0}%;background:var(--green)"></i></div>
-      <div class="row" style="margin-top:10px"><span class="grow small">Pago</span><b class="pos">${money(done)}</b></div>
-      <div class="row" style="margin-top:6px"><span class="grow small">Falta pagar</span><b>${money(round2(tot - done))}</b></div>`)}
-    <div class="section-title">Contas da casa</div>
-    ${card(bills.length ? bills.map(e => itemRow(e, { sub: 'Todo dia ' + dayOf(e.date) })).join('') : `<div class="empty">Cadastre luz, água, internet e as outras contas do mês. Elas se repetem sozinhas todo mês.</div>`)}
-    <div class="btns" style="margin-top:0"><button class="btn primary" data-action="bill-new">+ Adicionar conta mensal</button></div>
-    ${presets.length ? `<div class="small" style="margin:14px 2px 6px">Atalhos</div><div class="chips">${presets.map(([n, c]) => `<button class="chip" data-action="bill-preset" data-name="${n}" data-cat="${c}">${ic(CATS[c].icon)}${n}</button>`).join('')}</div>` : ''}
-    <p class="small" style="line-height:1.5;margin:6px 2px 0">Conta que muda de valor (luz, água)? Toque nela e use <b>Valor só neste mês</b>.</p>
+  <div class="wrap bills-page"><div class="cols"><div>
+    ${card(`<div class="monthnav month-pill"><button class="icon-btn" data-action="bill-prev" aria-label="Mês anterior">${ic('left')}</button><h2>${monthYear(ym)}</h2><button class="icon-btn" data-action="bill-next" aria-label="Próximo mês">${ic('right')}</button></div>
+      <div class="sum-lbl">Total de ${monthLabel(ym)}</div><div class="sum-value">${money(tot)}</div>
+      ${billsSummary(tot, done)}`)}
+    <div class="section-title"><span class="grow">Contas da casa</span>${bills.length ? `<span class="count">${bills.length}</span>` : ''}</div>
+    ${card(bills.length ? bills.map(e => itemRow(e, { sub: 'Todo dia ' + dayOf(e.date) })).join('') : emptyState('house', 'Nenhuma conta da casa', 'Cadastre luz, água, internet e as outras contas do mês. Elas se repetem sozinhas todo mês.', `<button class="btn primary" data-action="bill-new">+ Adicionar conta mensal</button>`))}
+    ${bills.length ? `<div class="btns btns-flush"><button class="btn primary" data-action="bill-new">+ Adicionar conta mensal</button></div>` : ''}
+    ${presets.length ? `<div class="field-lbl mt-3">Atalhos</div><div class="chips">${presets.map(([n, c]) => `<button class="chip" data-action="bill-preset" data-name="${n}" data-cat="${c}">${ic(CATS[c].icon)}${n}</button>`).join('')}</div>` : ''}
+    <p class="note">Conta que muda de valor (luz, água)? Toque nela e use <b>Valor só neste mês</b>.</p>
   </div><div>
-    <div class="section-title" style="margin-top:14px">Cartões de crédito <span class="badge" style="vertical-align:middle">automático</span></div>
+    <div class="section-title"><span class="grow">Cartões de crédito</span><span class="badge">automático</span></div>
     ${card(cards.length || next.length ? cards.map(e => itemRow(e, { sub: 'Vence em ' + monthLabel(ym) })).join('')
-      + (next.length ? `${cards.length ? '<div class="sep"></div>' : ''}<div class="row" style="margin:2px 0 2px"><span class="grow small strong">Próximas faturas (fora do total do mês)</span><b>${money(nextTot)}</b></div>${next.map(e => itemRow(e, { sub: 'Vence em ' + monthLabel(ymOf(e.date)) })).join('')}` : '')
-      : `<div class="empty">${state.cards.length ? 'Nenhuma fatura em aberto nos cartões.' : 'Cadastre seus cartões na aba Cartões.'}</div>`)}
-    <p class="small" style="line-height:1.5;margin:0 2px">As faturas vêm da aba Cartões: compras lançadas e faturas importadas entram aqui sozinhas.</p>
+      + (next.length ? `${cards.length ? '<div class="sep"></div>' : ''}<div class="kv"><span class="grow">Próximas faturas (fora do total do mês)</span><b>${money(nextTot)}</b></div>${next.map(e => itemRow(e, { sub: 'Vence em ' + monthLabel(ymOf(e.date)) })).join('')}` : '')
+      : state.cards.length ? emptyState('card', 'Nenhuma fatura em aberto', 'Quando houver compras ou faturas importadas, elas aparecem aqui sozinhas.')
+      : emptyState('card', 'Nenhum cartão cadastrado', 'Cadastre seus cartões para as faturas entrarem aqui sozinhas.', `<button class="btn outline" data-tab="cards">Ir para Cartões</button>`))}
+    <p class="note">As faturas vêm da aba Cartões: compras lançadas e faturas importadas entram aqui sozinhas.</p>
   </div></div></div>`;
 }
 

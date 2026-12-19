@@ -46,6 +46,8 @@
   --fs-caption: 12px;
   --fs-input: 16px; /* 16px ou mais: o iPhone não dá zoom ao tocar no campo */
   --fs-micro: 11px;
+  --fs-nano: 9.5px;     /* saldo dentro do dia do calendário */
+  --fs-lead: 17px;      /* itens grandes do Menu e busca */
   --fw-regular: 400; --fw-medium: 500; --fw-semibold: 600; --fw-bold: 700;
   --lh-tight: 1.2; --lh-body: 1.45;
   --ls-display: -.6px;
@@ -196,10 +198,19 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .cal .d .dot.inc { background: var(--c-success); }
 .cal .d .dot.done { background: var(--c-line-strong); }
 .cal .d .dot.late { background: var(--c-danger); }
-.cal .d .b { font-size: 9.5px; color: var(--c-text-2); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; max-width: 100%; }
+.cal .d .b { font-size: var(--fs-nano); color: var(--c-text-2); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; max-width: 100%; }
 .cal .d .b.neg { color: var(--c-danger); font-weight: var(--fw-semibold); }
 .legend { display: flex; flex-wrap: wrap; gap: var(--sp-3); font-size: var(--fs-micro); color: var(--c-text-2); margin-top: var(--sp-3); }
-.legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: var(--sp-1); vertical-align: middle; }
+.legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: var(--sp-1); vertical-align: middle; background: var(--c-brand); }
+.legend i.inc { background: var(--c-success); }
+.legend i.late { background: var(--c-danger); }
+.legend i.done { background: var(--c-line-strong); }
+.cal-page .month-pill, .bills-page .month-pill { margin-bottom: var(--sp-3); }
+.bills-head { display: flex; align-items: center; gap: var(--sp-2); width: 100%; text-align: left; min-height: var(--touch); }
+.bills-head .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.bills-head .sum-value { margin-bottom: var(--sp-1); }
+.section-title .badge { align-self: center; }
+.menu-head { gap: var(--sp-3); }
 
 /* ---------- Cartões de crédito ---------- */
 .cc-strip { display: flex; gap: var(--sp-3); overflow-x: auto; scroll-snap-type: x mandatory; padding: var(--sp-2) var(--sp-4) var(--sp-3); margin: 0 calc(-1 * var(--sp-4)); scroll-padding: 0 var(--sp-4); scrollbar-width: none; }
@@ -429,6 +440,7 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
   .cols { display: grid; grid-template-columns: 1.15fr 1fr; gap: var(--sp-5); align-items: start; }
   .cal .d { aspect-ratio: auto; min-height: 84px; }
   .cal .d .b { font-size: var(--fs-micro); }
+  .bills-page .cols > div:last-child > .section-title:first-child { margin-top: 0; }
   .cc-strip { margin: 0; padding: var(--sp-2) 0 var(--sp-3); }
   .bal-value { font-size: 40px; }
   .ext .seg, .ext .monthnav { max-width: 560px; }
@@ -487,11 +499,11 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .search { display: flex; align-items: center; gap: var(--sp-2); background: var(--c-surface); border: 1.5px solid var(--c-line-strong); border-radius: var(--r-md); padding: var(--sp-3) var(--sp-4); }
 .search:focus-within { border-color: var(--c-brand); }
 .search svg.i { width: 24px; height: 24px; color: var(--c-text); }
-.search input { border: 0; outline: 0; flex: 1; font-size: 17px; background: none; min-width: 0; }
+.search input { border: 0; outline: 0; flex: 1; font-size: var(--fs-lead); background: none; min-width: 0; }
 .menu-tiles { gap: var(--sp-3); margin-top: var(--sp-4); }
 .menu-tiles .tile { min-height: 150px; padding: var(--sp-5) var(--sp-4); border-radius: var(--r-xl); }
 .menu-tiles .tile svg.i { width: 34px; height: 34px; stroke-width: 1.7; }
-.menu-tiles .tile span { font-size: 17px; font-weight: var(--fw-semibold); color: var(--c-text); line-height: 1.25; }
+.menu-tiles .tile span { font-size: var(--fs-lead); font-weight: var(--fw-semibold); color: var(--c-text); line-height: 1.25; }
 .tile[hidden] { display: none; }
 .codebox { background: var(--c-surface-2); border-radius: var(--r-sm); padding: var(--sp-2) var(--sp-3); font: 12px/1.5 var(--font-mono); word-break: break-all; margin-top: var(--sp-2); }
 @media (min-width: 900px) {
