@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '37 · correções: tokens e escala';
+const APP_VERSION = '38 · correções: toque e contraste';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================

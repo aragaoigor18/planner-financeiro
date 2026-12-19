@@ -11,7 +11,8 @@
   --c-brand-strong: #D35F00;   /* fim do degradê, pressionado */
   --c-brand-text: #B35300;     /* laranja para TEXTO pequeno em fundo claro (contraste 4,9:1) */
   --c-brand-soft: #FFF1E5;     /* fundo suave de ícones e chips */
-  --c-on-brand: #FFFFFF;
+  --c-on-brand: #FFFFFF;        /* branco sobre #EC7000 = 3:1: só botão grande e título de cabeçalho */
+  --c-brand-deep: var(--c-brand-text); /* fundo laranja escuro quando há texto branco pequeno (5:1) */
   /* ---- Cor: apoio ---- */
   --c-accent: #1E1B6E;         /* azul-marinho: ações secundárias, aba ativa */
   --c-accent-soft: #ECEBFA;
@@ -72,7 +73,7 @@
   --st-press: rgba(0, 0, 0, .06);
   --st-press-on-brand: rgba(255, 255, 255, .18);
   /* ---- Superfícies translúcidas (sobre laranja ou sobre o conteúdo) ---- */
-  --c-on-brand-fill: rgba(255, 255, 255, .2);   /* botões claros sobre o laranja */
+  --c-on-brand-fill: rgba(0, 0, 0, .25);        /* botões sobre o laranja: escurece o fundo, texto branco 5:1 */
   --c-on-brand-ring: rgba(255, 255, 255, .9);   /* borda da foto grande */
   --c-sheen: rgba(255, 255, 255, .10);          /* brilho no canto do cartão */
   --c-bar-glass: rgba(255, 255, 255, .96);      /* barra inferior com desfoque */
@@ -121,7 +122,7 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 /* ---------- Cabeçalho ---------- */
 .header { background: var(--c-brand); color: var(--c-on-brand); padding: calc(var(--safe-t) + var(--sp-3)) 0 var(--sp-4); }
 .header .wrap { display: flex; align-items: center; gap: var(--sp-3); }
-.avatar { width: 36px; height: 36px; border-radius: 50%; background: var(--c-surface); color: var(--c-brand); display: grid; place-items: center; font-weight: var(--fw-bold); font-size: var(--fs-callout); }
+.avatar { width: 36px; height: 36px; border-radius: 50%; background: var(--c-surface); color: var(--c-brand-text); display: grid; place-items: center; font-weight: var(--fw-bold); font-size: var(--fs-callout); }
 .header h1 { font-size: var(--fs-headline); font-weight: var(--fw-semibold); margin: 0; line-height: var(--lh-tight); }
 .header .sub { font-size: var(--fs-caption); opacity: .92; }
 .header .spacer { flex: 1; }
@@ -154,7 +155,7 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .chev { color: var(--c-text-3); width: 18px; height: 18px; }
 .section-title { font-size: var(--fs-body); font-weight: var(--fw-bold); margin: var(--sp-6) 0 var(--sp-1); display: flex; align-items: baseline; gap: var(--sp-2); }
 .section-title .grow { flex: 1; }
-.section-title .more { font-size: var(--fs-callout); font-weight: var(--fw-semibold); color: var(--c-brand-text); padding: var(--sp-2) 0; }
+.section-title .more { font-size: var(--fs-callout); font-weight: var(--fw-semibold); color: var(--c-brand-text); padding: 0; min-height: var(--touch); display: inline-flex; align-items: center; }
 .text-btn { color: var(--c-accent); font-weight: var(--fw-semibold); font-size: var(--fs-callout); min-height: var(--touch); padding: 0 var(--sp-1); }
 
 /* ---------- Atalhos ---------- */
@@ -196,7 +197,7 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .monthnav { display: flex; align-items: center; justify-content: space-between; margin: var(--sp-1) 0; }
 .monthnav h2 { font-size: var(--fs-headline); margin: 0; }
 .seg { display: flex; background: var(--c-surface-3); border-radius: var(--r-md); padding: 3px; gap: 3px; }
-.seg button { flex: 1; padding: var(--sp-2) var(--sp-1); min-height: 36px; border-radius: var(--r-sm); font-size: var(--fs-callout); font-weight: var(--fw-semibold); color: var(--c-text-2); }
+.seg button { flex: 1; padding: var(--sp-2) var(--sp-1); min-height: var(--touch); border-radius: var(--r-sm); font-size: var(--fs-callout); font-weight: var(--fw-semibold); color: var(--c-text-2); }
 .seg button.on { background: var(--c-surface); color: var(--c-text); box-shadow: var(--sh-1); }
 
 /* ---------- Calendário ---------- */
@@ -204,7 +205,7 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .cal .wd { font-size: var(--fs-micro); color: var(--c-text-2); text-align: center; padding: var(--sp-1) 0; font-weight: var(--fw-semibold); }
 .cal .d { aspect-ratio: 1 / 1.08; border-radius: var(--r-md); padding: 5px 2px var(--sp-1); display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: var(--fs-callout); position: relative; min-width: 0; }
 .cal .d.out { visibility: hidden; }
-.cal .d.today .n { background: var(--c-brand); color: var(--c-on-brand); }
+.cal .d.today .n { background: var(--c-brand-deep); color: var(--c-on-brand); }
 .cal .d.sel { background: var(--c-brand-soft); outline: 1.5px solid var(--c-brand); }
 .cal .d .n { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-weight: var(--fw-semibold); }
 .cal .d .dots { display: flex; gap: 3px; height: 6px; }
@@ -306,7 +307,7 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .fields2 .field { margin-bottom: var(--sp-2); min-width: 0; }
 .field input, .field select { min-width: 0; }
 .chips { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin: var(--sp-1) 0 var(--sp-3); }
-.chip { padding: var(--sp-2) var(--sp-3); min-height: 36px; border-radius: var(--r-pill); background: var(--c-surface); font-size: var(--fs-callout); display: inline-flex; gap: 6px; align-items: center; border: 1.5px solid transparent; }
+.chip { padding: var(--sp-2) var(--sp-3); min-height: var(--touch); border-radius: var(--r-pill); background: var(--c-surface); font-size: var(--fs-callout); display: inline-flex; gap: 6px; align-items: center; border: 1.5px solid transparent; }
 .chip svg.i { width: var(--icon-sm); height: var(--icon-sm); color: var(--c-brand); }
 .chip.on { border-color: var(--c-brand); background: var(--c-brand-soft); font-weight: var(--fw-semibold); }
 .colors { display: flex; gap: var(--sp-2); margin: var(--sp-1) 0 var(--sp-3); flex-wrap: wrap; }
@@ -323,7 +324,7 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .bal-card { padding: var(--sp-5) var(--sp-5) var(--sp-4); }
 .bal-top { display: flex; align-items: center; gap: var(--sp-2); }
 .bal-top .lbl { flex: 1; font-size: var(--fs-callout); color: var(--c-text-2); font-weight: var(--fw-medium); }
-.bal-top .icon-btn { width: 36px; height: 36px; margin: -6px -8px -6px 0; color: var(--c-text-2); }
+.bal-top .icon-btn { width: var(--touch); height: var(--touch); margin: -10px -12px -10px 0; color: var(--c-text-2); }
 .bal-value { font-size: var(--fs-display); font-weight: var(--fw-bold); letter-spacing: var(--ls-display); line-height: 1.1; margin: var(--sp-1) 0 var(--sp-1); overflow-wrap: anywhere; }
 .bal-proj { font-size: var(--fs-callout); color: var(--c-text-2); }
 .bal-proj b { color: var(--c-text); }
@@ -334,7 +335,7 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .bal-acc .grow { flex: 1; min-width: 0; color: var(--c-text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bal-acc b { font-weight: var(--fw-semibold); }
 .bal-acc:active { background: var(--st-press); }
-.home-hello { display: flex; flex-direction: column; text-align: left; min-width: 0; }
+.home-hello { display: flex; flex-direction: column; justify-content: center; text-align: left; min-width: 0; min-height: var(--touch); }
 .home-hello h1 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Resumo do mês: três linhas, valor sempre inteiro à direita (nunca cortado) */
 .month-sum { display: flex; flex-direction: column; gap: var(--sp-1); }
@@ -403,7 +404,7 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 
 /* Pagamentos */
 .month-chips { margin-top: var(--sp-1); }
-.month-chips .chip { min-height: 40px; padding: 0 var(--sp-4); font-weight: var(--fw-semibold); }
+.month-chips .chip { min-height: var(--touch); padding: 0 var(--sp-4); font-weight: var(--fw-semibold); }
 .pay-meter { margin-top: var(--sp-1); height: 8px; }
 .pay-meter i { background: var(--c-success); }
 .section-title .count { font-size: var(--fs-caption); font-weight: var(--fw-semibold); color: var(--c-text-2); background: var(--c-surface-3); border-radius: var(--r-pill); padding: 2px var(--sp-2); }
@@ -502,8 +503,9 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .tabbar button.plus .pill svg.i { width: 26px; height: 26px; stroke-width: 2.2; }
 .tabbar button.plus .lbl { margin-top: -1px; }
 .avatar-btn { display: inline-flex; border-radius: 50%; flex: none; position: relative; }
+.avatar-btn::after { content: ''; position: absolute; inset: -4px; border-radius: 50%; } /* área de toque de 44px sem mudar o desenho */
 .avatar { background-size: cover; background-position: center; }
-.page-title .avatar { width: 36px; height: 36px; background-color: var(--c-brand); color: var(--c-on-brand); }
+.page-title .avatar { width: 36px; height: 36px; background-color: var(--c-brand-deep); color: var(--c-on-brand); }
 .avatar.xl { width: 96px; height: 96px; font-size: var(--fs-avatar); border: 3px solid var(--c-on-brand-ring); }
 .avatar-btn .cam { position: absolute; right: 0; bottom: 0; width: 30px; height: 30px; border-radius: 50%; background: var(--c-accent); color: var(--c-on-brand); display: grid; place-items: center; border: 2px solid var(--c-surface); }
 .avatar-btn .cam svg.i { width: var(--icon-sm); height: var(--icon-sm); }
@@ -512,7 +514,7 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .profile-name { font-size: var(--fs-title); font-weight: var(--fw-bold); margin-top: var(--sp-2); }
 .profile-mail { font-size: var(--fs-callout); opacity: .92; }
 .profile-acts { display: flex; gap: var(--sp-2); margin-top: var(--sp-3); flex-wrap: wrap; justify-content: center; }
-.profile-acts button { background: var(--c-on-brand-fill); color: var(--c-on-brand); padding: var(--sp-2) var(--sp-4); min-height: 36px; border-radius: var(--r-pill); font-size: var(--fs-callout); font-weight: var(--fw-semibold); }
+.profile-acts button { background: var(--c-on-brand-fill); color: var(--c-on-brand); padding: var(--sp-2) var(--sp-4); min-height: var(--touch); border-radius: var(--r-pill); font-size: var(--fs-callout); font-weight: var(--fw-semibold); }
 .menu-page { padding-top: calc(var(--safe-t) + var(--sp-4)); }
 .search { display: flex; align-items: center; gap: var(--sp-2); background: var(--c-surface); border: 1.5px solid var(--c-line-strong); border-radius: var(--r-md); padding: var(--sp-3) var(--sp-4); }
 .search:focus-within { border-color: var(--c-brand); }
@@ -533,7 +535,6 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .login h2 { font-size: var(--fs-title); margin: 0 0 var(--sp-1); color: var(--c-text); }
 .login p { margin: 0; color: var(--c-text-2); font-size: var(--fs-callout); line-height: var(--lh-body); }
 .login p.login-hint { font-size: var(--fs-caption); }
-.login .seg button { min-height: var(--touch); }
 .btn.google { background: var(--c-surface); color: var(--c-text); border: 1.5px solid var(--c-line-strong); }
 .btn.google svg { width: 20px; height: 20px; }
 .login .field { background: var(--c-bg); }
@@ -542,7 +543,7 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .login .msg { min-height: 18px; font-size: var(--fs-callout); color: var(--c-text-2); }
 .bar { height: 6px; border-radius: 6px; background: var(--c-neutral-soft); overflow: hidden; margin-top: var(--sp-2); }
 .bar i { display: block; height: 100%; background: var(--c-brand); }
-.menu-page .avatar { width: 40px; height: 40px; background-color: var(--c-brand); color: var(--c-on-brand); }
+.menu-page .avatar { width: 40px; height: 40px; background-color: var(--c-brand-deep); color: var(--c-on-brand); }
 
 /* ---------- Indicador de sincronização: discreto, não compete com o saldo ---------- */
 .sync-ind { position: relative; opacity: .85; }
