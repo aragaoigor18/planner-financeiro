@@ -314,6 +314,8 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .sum-value { font-size: 28px; font-weight: var(--fw-bold); letter-spacing: -.4px; line-height: var(--lh-tight); font-variant-numeric: tabular-nums; margin: var(--sp-1) 0 var(--sp-2); overflow-wrap: anywhere; }
 .note { font-size: var(--fs-caption); color: var(--c-text-2); line-height: var(--lh-body); margin: var(--sp-3) 0 0; }
 .btns-flush { margin-top: 0; }
+/* Par de botões: lado a lado quando os textos cabem; senão um embaixo do outro, sem quebrar o texto */
+.btns > .btn { flex: 1 1 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chips-scroll { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: var(--sp-3) calc(-1 * var(--sp-4)) var(--sp-1); padding: 0 var(--sp-4); }
 .chips-scroll::-webkit-scrollbar { display: none; }
 .chips-scroll .chip { flex: none; white-space: nowrap; }
@@ -377,6 +379,25 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .danger-zone .lr-ic { color: var(--c-danger); }
 .app-version { text-align: center; font-size: var(--fs-caption); color: var(--c-text-2); margin: var(--sp-4) 0 0; }
 .profile-page > .cols > div:first-child > .section-title:first-child { margin-top: var(--sp-4); }
+
+/* Sincronização e Diagnóstico */
+.sync-head, .diag-verdict { display: flex; gap: var(--sp-3); align-items: center; }
+.sync-head .t, .diag-verdict .t { display: block; font-weight: var(--fw-semibold); font-size: var(--fs-body); }
+.sync-head .s, .diag-verdict .s { display: block; font-size: var(--fs-callout); color: var(--c-text-2); margin-top: 2px; overflow-wrap: anywhere; }
+.sync-ic { flex: none; width: var(--touch); height: var(--touch); border-radius: var(--r-pill); display: grid; place-items: center; background: var(--c-brand-soft); color: var(--c-brand); }
+.sync-ic.ok { background: var(--c-success-soft); color: var(--c-success); }
+.sync-ic.wait { background: var(--c-warn-soft); color: var(--c-warn); }
+.sync-ic.err { background: var(--c-danger-soft); color: var(--c-danger); }
+.diag-verdict { background: var(--c-surface-2); border-radius: var(--r-lg); padding: var(--sp-4); }
+.diag-verdict.ok { background: var(--c-success-soft); }
+.diag-verdict.wait { background: var(--c-warn-soft); }
+.diag-verdict.err { background: var(--c-danger-soft); }
+.diag-verdict .sync-ic { background: var(--c-surface); }
+.diag-card { padding-top: var(--sp-1); padding-bottom: var(--sp-1); }
+.diag-row { display: flex; gap: var(--sp-3); align-items: flex-start; padding: var(--sp-2) 0; min-height: 36px; font-size: var(--fs-callout); }
+.diag-row + .diag-row { border-top: 1px solid var(--c-line); }
+.diag-row .k { flex: 1; color: var(--c-text-2); }
+.diag-row .v { max-width: 60%; text-align: right; font-weight: var(--fw-semibold); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 
 /* ---------- Mac ---------- */
 @media (min-width: 900px) {

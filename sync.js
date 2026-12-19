@@ -258,11 +258,11 @@ function ago(iso) {
 function syncSection() {
   const c = syncCfg();
   if (!c || !c.uid) return card(`${linkRow('cloud', 'Entrar na conta', '', 'sync-setup')}
-    <p class="small" style="line-height:1.5;margin:8px 0 0">Com e-mail ou conta Google. Seus dados ficam salvos e criptografados na nuvem e aparecem no Mac e no iPhone.</p>`);
-  if (c.expired) return card(`${linkRow('cloud', '<span class="neg">Sessão expirada</span>', 'Entrar de novo', 'sync-relogin')}<p class="small" style="margin:8px 0 0">Seus dados continuam aqui. Entre de novo para voltar a sincronizar.</p>`);
+    <p class="note">Com e-mail ou conta Google. Seus dados ficam salvos e criptografados na nuvem e aparecem no Mac e no iPhone.</p>`);
+  if (c.expired) return card(`${linkRow('cloud', '<span class="neg">Sessão expirada</span>', 'Entrar de novo', 'sync-relogin')}<p class="note">Seus dados continuam aqui. Entre de novo para voltar a sincronizar.</p>`);
   const line = sy.err ? `<span class="neg">${esc(sy.err)}</span>` : sy.status ? esc(sy.status) : (isDirty(c) ? 'Alterações aguardando envio' : 'Sincronizado ' + ago(c.lastOk));
-  return card(`<div class="row"><span style="color:var(--orange)">${ic('cloud')}</span><span class="grow"><div class="strong">Sincronização ativada</div><div class="small" id="sync-line">${line}</div></span></div>
-    <div class="small" style="margin-top:6px">${esc(c.email)}</div>
+  const st = syncState();
+  return card(`<div class="sync-head"><span class="sync-ic ${st ? st[0] : ''}">${ic('cloud')}</span><span class="grow"><span class="t">Sincronização ativada</span><span class="s" id="sync-line">${line}</span><span class="s">${esc(c.email)}</span></span></div>
     <div class="btns"><button class="btn outline" data-action="sync-diag">Diagnóstico</button><button class="btn primary" data-action="sync-now">Sincronizar agora</button></div>`);
 }
 function paintSync() { const slot = $('#sync-slot'); if (slot) slot.innerHTML = syncSection(); paintInd(); }
@@ -319,18 +319,30 @@ function diagRows(c, remote, print) {
   ];
   return rows;
 }
+// Resumo do diagnóstico em uma frase (só leitura: compara o que já foi consultado)
+function diagVerdict(c, remote) {
+  if (sy.err) return ['err', 'Erro na sincronização', sy.err];
+  if (remote === undefined) return ['wait', 'Conferindo com a nuvem…', 'Isso leva alguns segundos.'];
+  if (remote && remote.err) return ['err', 'Não foi possível consultar a nuvem', 'Confira a internet e toque em Sincronizar agora.'];
+  if (remote === null) return ['wait', 'Ainda não há dados na nuvem', 'Toque em Sincronizar agora para enviar os dados deste aparelho.'];
+  if (isDirty(c)) return ['wait', 'Alterações aguardando envio', 'Elas sobem sozinhas em instantes, ou toque em Sincronizar agora.'];
+  if (Number(remote.rev) === Number(c.rev || 0)) return ['ok', 'Este aparelho está igual à nuvem', 'Compare a impressão digital com o outro aparelho: se for igual, os dados são idênticos.'];
+  return ['wait', 'Nuvem com uma versão diferente', 'Toque em Sincronizar agora para buscar a versão mais recente.'];
+}
 function paintDiag(c, remote, print) {
   const box = $('#diag-box'); if (!box) return;
-  const rows = diagRows(c, remote, print);
-  box.innerHTML = rows.map(([k, v]) => `<div class="row" style="padding:7px 0;border-bottom:1px solid var(--line,#eee);align-items:flex-start"><span class="grow small">${esc(k)}</span><span class="strong" style="text-align:right;max-width:60%;word-break:break-word">${esc(v)}</span></div>`).join('');
-  box.dataset.txt = rows.map(([k, v]) => `${k}: ${v}`).join('\n');
+  const rows = diagRows(c, remote, print), v = diagVerdict(c, remote);
+  const grp = (title, list) => `<div class="section-title">${title}</div><div class="card diag-card">${list.map(([k, val]) => `<div class="diag-row"><span class="k">${esc(k)}</span><span class="v">${esc(val)}</span></div>`).join('')}</div>`;
+  box.innerHTML = `<div class="diag-verdict ${v[0]}"><span class="sync-ic ${v[0]}">${ic('cloud')}</span><span class="grow"><span class="t">${esc(v[1])}</span><span class="s">${esc(v[2])}</span></span></div>
+    ${grp('Sincronização', rows.slice(4, 10))}${grp('Este aparelho', rows.slice(0, 4))}${grp('Dados guardados', rows.slice(10, 14))}${grp('Saldos', rows.slice(14))}`;
+  box.dataset.txt = rows.map(([k, val]) => `${k}: ${val}`).join('\n');
 }
 async function sheetDiag() {
   const c = syncCfg();
   if (!c || !c.uid) return toast('Entre na conta para sincronizar');
   openSheet(`${sheetHead('Diagnóstico da sincronização')}
-    <p class="small" style="line-height:1.5;margin:0 2px 8px">Abra esta tela no Mac e no iPhone: com <b>Rev</b>, <b>Impressão digital</b> e <b>saldos</b> iguais, os dois aparelhos estão com exatamente os mesmos dados.</p>
     <div id="diag-box"></div>
+    <p class="note">Abra esta tela no Mac e no iPhone: com <b>Rev</b>, <b>Impressão digital</b> e <b>saldos</b> iguais, os dois aparelhos estão com exatamente os mesmos dados.</p>
     <div class="btns"><button class="btn outline" data-action="sync-copy">Copiar</button><button class="btn primary" data-action="sync-now">Sincronizar agora</button></div>`);
   paintDiag(c, undefined, null);
   const print = await dataPrint(); paintDiag(syncCfg() || c, undefined, print);
