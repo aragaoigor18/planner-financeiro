@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '38 · correções: toque e contraste';
+const APP_VERSION = '39 · correções: textos e estados';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -322,6 +322,8 @@ function itemRow(ev, opts = {}) {
   </button>`;
 }
 const card = (inner, cls = '') => `<section class="card ${cls}">${inner}</section>`;
+// Barra de limite: alerta a partir de 90% de uso, perigo acima do limite
+const limLevel = (used, limit) => used > limit ? 'is-over' : used >= limit * 0.9 ? 'is-near' : '';
 const linkRow = (icon, label, value, action, extra = '') => `<button class="link-row" data-action="${action}" ${extra}>${icon ? `<span class="lr-ic">${ic(icon)}</span>` : ''}<span class="grow">${label}</span>${value !== '' && value != null ? `<span class="lr-v">${value}</span>` : ''}${ic('right', 'chev')}</button>`;
 // Remove um lançamento devolvendo ao saldo o que ele tinha tirado
 function forgetEntry(id) {
@@ -384,7 +386,7 @@ function viewHome() {
       <div class="row small"><span class="mc"><i></i><i></i></span><span class="grow">${esc(c.name)}${c.last4 ? ' · ' + esc(c.last4) : ''}</span></div>
       <div class="label">Fatura aberta</div><div class="mid">${money(inv.total)}</div>
       <div class="small">Vence ${shortDate(inv.due)} · melhor compra dia ${bestBuyDay(c)}</div>
-      ${c.limit ? `<div class="bar"><i style="width:${pct}%"></i></div><div class="small">Disponível ${money(c.limit - used)}</div>` : ''}
+      ${c.limit ? `<div class="bar ${limLevel(used, c.limit)}"><i style="width:${pct}%"></i></div><div class="small">Disponível ${money(c.limit - used)}</div>` : ''}
     </button>`;
   }).join('')}</div>` : card(`<div class="empty">Nenhum cartão ainda.<div class="btns"><button class="btn outline" data-action="new" data-kind="card">Adicionar cartão</button></div></div>`);
 
@@ -393,7 +395,7 @@ function viewHome() {
     <div class="bal-top"><span class="lbl">${accs ? 'Saldo disponível' : 'Meu saldo'}${accs ? ` · ${state.accounts.length} ${state.accounts.length > 1 ? 'contas' : 'conta'}` : ''}</span>
       ${accs ? '' : '<button class="text-btn" data-action="edit-balance">Atualizar</button>'}
       <button class="icon-btn" data-action="toggle-hide" aria-label="${state.hidden ? 'Mostrar valores' : 'Ocultar valores'}">${ic(state.hidden ? 'eyeoff' : 'eye')}</button></div>
-    <div class="bal-value ${bal < 0 ? 'neg' : ''}">${money(bal)}</div>
+    <div class="bal-value ${bal < 0 ? 'neg' : ''} ${money(bal).length > 14 ? 'is-long' : ''}">${money(bal)}</div>
     <div class="bal-proj">Previsto para ${shortDate(mkDate(ym, dim(ym)))}: <b class="${endBal < 0 ? 'neg' : ''}">${money(endBal)}</b></div>
     ${accs ? `<div class="bal-accs">${state.accounts.map(a => `<button class="bal-acc" data-action="edit-acc" data-id="${a.id}">${bankDot(a.bank)}<span class="grow">${esc(a.name)}</span><b class="${accBal(a) < 0 ? 'neg' : ''}">${money(accBal(a))}</b></button>`).join('')}</div>` : ''}
   `, 'bal-card');
@@ -514,9 +516,11 @@ function viewPay() {
   const evs = eventsOf(ym);
   const exp = evs.filter(e => e.kind === 'expense'), inc = evs.filter(e => e.kind === 'income');
   const late = exp.filter(e => !e.paid && e.date < t), open = exp.filter(e => !e.paid && e.date >= t), done = exp.filter(e => e.paid);
-  const sum = a => a.reduce((s, e) => s + e.amount, 0);
-  const total = sum(late) + sum(open), all = total + sum(done), pct = all ? Math.min(100, sum(done) / all * 100) : 0;
+  const sum = a => round2(a.reduce((s, e) => s + e.amount, 0));
+  const total = round2(sum(late) + sum(open)), all = round2(total + sum(done)), pct = all > 0 ? Math.min(100, Math.max(0, sum(done) / all * 100)) : 0;
   const tabs = [-1, 0, 1, 2].map(n => ymAdd(ymOf(t), n));
+  // Mês com ano quando não é o ano corrente (ex.: "Janeiro 2027")
+  const tabLbl = m => cap(monthLabel(m)) + (m.slice(0, 4) !== t.slice(0, 4) ? ' ' + m.slice(0, 4) : '');
   const block = (title, list, empty, cls = '') => `<div class="section-title ${cls}"><span class="grow">${title}</span>${list.length ? `<span class="count">${list.length}</span>` : ''}</div>${card(list.length ? list.map(e => itemRow(e)).join('') : empty)}`;
   const recs = state.recurring.length ? state.recurring.map(r => `<button class="item" data-action="edit-rec" data-id="${r.id}">
       <div class="ic ${r.kind === 'income' ? 'inc' : ''}">${ic((CATS[r.category] || CATS.outros).icon)}</div>
@@ -525,11 +529,11 @@ function viewPay() {
     : emptyState('repeat', 'Nenhuma conta fixa', 'Cadastre luz, internet, aluguel e salário uma vez só: eles aparecem sozinhos todo mês.', `<button class="btn primary" data-action="new" data-kind="recurring">+ Nova conta fixa</button>`);
   return `${pageTitle('Pagamentos')}
   <div class="wrap pay-page">
-    <div class="chips chips-scroll month-chips" role="tablist">${tabs.map(m => `<button role="tab" aria-selected="${m === ym}" class="chip ${m === ym ? 'on' : ''}" data-action="pay-ym" data-ym="${m}">${cap(monthLabel(m))}</button>`).join('')}</div>
+    <div class="chips chips-scroll month-chips" role="tablist">${tabs.map(m => `<button role="tab" aria-selected="${m === ym}" class="chip ${m === ym ? 'on' : ''}" data-action="pay-ym" data-ym="${m}">${tabLbl(m)}</button>`).join('')}</div>
     <div class="cols"><div>
       ${card(`<div class="sum-lbl">A pagar em ${monthLabel(ym)}</div>
         <div class="sum-value ${late.length ? 'neg' : ''}">${money(total)}</div>
-        ${all ? `<span class="meter pay-meter"><i style="width:${pct}%"></i></span><div class="note">${money(sum(done))} pagos de ${money(all)} no mês</div>` : ''}
+        ${all ? `<span class="meter pay-meter"><i style="width:${pct}%"></i></span><div class="note">${money(sum(done))} pagos de ${money(all)} das contas do mês</div>` : ''}
         <div class="sep"></div>
         <div class="month-sum">
           <div><span class="k">${ic('warn')} Vencidos</span><span class="v ${late.length ? 'neg' : ''}">${money(sum(late))}</span></div>
@@ -538,7 +542,7 @@ function viewPay() {
         </div>`)}
       ${late.length ? block('Vencidos', late, '', 'is-late') : ''}
       ${block('A vencer', open, emptyState('check', 'Nada a vencer neste mês', late.length ? 'Só faltam os vencidos acima.' : 'Tudo em dia por aqui.'))}
-      ${block('Receitas', inc, emptyState('income', 'Nenhuma receita prevista', 'Cadastre o salário como receita fixa para ver aqui o que entra no mês.'))}
+      ${block('Receitas', inc, emptyState('income', 'Nenhuma receita prevista', 'Cadastre o salário como receita fixa para ver aqui o que entra no mês.', `<button class="btn outline" data-action="new" data-kind="recurring-income">+ Nova receita fixa</button>`))}
     </div><div>
       ${done.length ? block('Pagos', done, '') : ''}
       <div class="section-title">Contas e receitas fixas</div>
@@ -581,7 +585,7 @@ function viewCards() {
     </div>`);
   // 2) Limite com barra de uso
   const limitCard = card(`<div class="row"><span class="grow sum-lbl">Limite disponível</span><b class="lim-v">${c.limit ? money(c.limit - used) : '—'}</b></div>
-    ${c.limit ? `<span class="meter lim-meter"><i style="width:${pct}%"></i></span><div class="note">Usado ${money(used)} de ${money(c.limit)}</div>` : `<div class="note">Informe o limite em Editar cartão para acompanhar quanto ainda dá para usar.</div>`}`);
+    ${c.limit ? `<span class="meter lim-meter ${limLevel(used, c.limit)}"><i style="width:${pct}%"></i></span><div class="note">Usado ${money(used)} de ${money(c.limit)}${used > c.limit ? ' · acima do limite' : used >= c.limit * 0.9 ? ' · perto do limite' : ''}</div>` : `<div class="note">Informe o limite em Editar cartão para acompanhar quanto ainda dá para usar.</div>`}`);
   // 3) Ajustes da fatura (menos usados, ficam por último e discretos)
   const adjust = inv.total > 0 || hasImp ? card(`<div class="card-title">Ajustes desta fatura</div>
     ${inv.total > 0 ? `<p class="note">Vencimento no mês errado? Mude o mês desta fatura:</p>
@@ -656,7 +660,7 @@ function viewProfile() {
     ${card(`<p class="note note-flush"><b>iPhone:</b> abra no Safari → botão Compartilhar → <b>Adicionar à Tela de Início</b>.<br><b>Mac:</b> no Safari → menu Arquivo → <b>Adicionar ao Dock</b>.</p>`)}
     <div class="section-title is-late">Cuidado</div>
     ${card(`
-      ${linkRow('sparkle', 'Carregar dados de exemplo', '', 'demo')}
+      ${linkRow('sparkle', '<span class="neg">Carregar dados de exemplo</span>', '', 'demo')}
       ${linkRow('trash', '<span class="neg">Apagar tudo</span>', '', 'wipe')}
       ${sc && sc.uid ? linkRow('close', '<span class="neg">Sair da conta</span>', '', 'logout') : ''}
       <p class="note">Dados de exemplo e Apagar tudo substituem o que está neste aparelho. Faça um backup antes.</p>
@@ -872,6 +876,7 @@ document.addEventListener('click', e => {
     case 'new':
       if (ds.kind === 'card') formCard();
       else if (ds.kind === 'recurring') formRecurring();
+      else if (ds.kind === 'recurring-income') formRecurring({ kind: 'income' });
       else formEntry(ds.kind, {}, { date: ds.date, card: ds.card });
       break;
     case 'onboard': sheetName(); ui.onboard = 1; break;

@@ -88,7 +88,7 @@ function homeBillsYm() {
   return b.bills.length && b.tot > b.done ? ym : ymAdd(ym, 1);
 }
 // Total pago × falta pagar: o mesmo bloco no Início e em Contas mensais
-const billsSummary = (tot, done) => `<span class="meter pay-meter"><i style="width:${tot ? Math.min(100, done / tot * 100) : 0}%"></i></span>
+const billsSummary = (tot, done) => `<span class="meter pay-meter"><i style="width:${tot > 0 ? Math.min(100, Math.max(0, done / tot * 100)) : 0}%"></i></span>
   <div class="month-sum mt-3">
     <div><span class="k">${ic('check')} Pago</span><span class="v pos">${money(done)}</span></div>
     <div><span class="k">${ic('barcode')} Falta pagar</span><span class="v">${money(round2(tot - done))}</span></div>
@@ -158,7 +158,7 @@ function viewRides() {
   const list = ridesOf(ym), tot = round2(list.reduce((s, r) => s + r.amount, 0));
   const by = k => { const m = {}; for (const r of list) m[r[k] || ''] = round2((m[r[k] || ''] || 0) + r.amount); return m; };
   const who = by('who'), app = by('app'), rc = rideCard();
-  const split = (label, v) => `<div class="type-row"><span class="grow"><span class="row"><span class="grow">${label}</span><b>${money(v || 0)}</b></span><span class="meter"><i style="width:${tot ? (v || 0) / tot * 100 : 0}%"></i></span></span></div>`;
+  const split = (label, v) => `<div class="type-row"><span class="grow"><span class="row"><span class="grow">${label}</span><b>${money(v || 0)}</b></span><span class="meter"><i style="width:${tot > 0 && v > 0 ? Math.max(3, Math.min(100, v / tot * 100)) : 0}%"></i></span></span></div>`;
   const groups = {}; for (const r of list) (groups[r.date] ||= []).push(r);
   const pending = list.filter(r => !r.who).length;
   return `${pageTitle('Corridas Uber e 99', 'menu')}

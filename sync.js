@@ -415,7 +415,7 @@ function loginHtml() {
       ${up ? field('Repita a senha', `<input name="pass2" type="password" minlength="8" autocomplete="new-password" required>`) + '<p class="login-hint"><b>Anote a senha:</b> ela criptografa seus dados e não pode ser recuperada.</p>' : ''}
       <button class="btn primary">${up ? 'Criar conta' : 'Entrar com e-mail'}</button>
       <div class="msg" id="login-msg"></div>
-      <details class="login-log"><summary>Diagnóstico do login</summary><pre id="login-log">${esc(loginLogText())}</pre><button type="button" class="btn ghost mt-2" data-login="copylog">Copiar diagnóstico</button></details></form>`;
+      <details class="login-log"><summary>Diagnóstico do login</summary><pre id="login-log">${esc(loginLogText())}</pre><p class="login-hint">O diagnóstico inclui o e-mail da conta. Envie só para quem está ajudando você.</p><button type="button" class="btn ghost mt-2" data-login="copylog">Copiar diagnóstico</button></details></form>`;
 }
 function showLogin(onOk) {
   ui.gate = true; lg.onOk = onOk; lg.step = 'start'; lg.g = null; lg.alert = null;

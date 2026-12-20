@@ -11,7 +11,10 @@
   --c-brand-strong: #D35F00;   /* fim do degradê, pressionado */
   --c-brand-text: #B35300;     /* laranja para TEXTO pequeno em fundo claro (contraste 4,9:1) */
   --c-brand-soft: #FFF1E5;     /* fundo suave de ícones e chips */
-  --c-on-brand: #FFFFFF;        /* branco sobre #EC7000 = 3:1: só botão grande e título de cabeçalho */
+  --c-on-brand: #FFFFFF;        /* branco sobre #EC7000 = 3:1: só botão grande e título de cabeçalho.
+                                   Exceção aceita (decisão do Igor, 19/12/2026): textos pequenos brancos nos
+                                   cabeçalhos laranja (data no Início, subtítulo do bloqueio, e-mail no Perfil)
+                                   ficam em 3:1 para manter o laranja da marca. */
   --c-brand-deep: var(--c-brand-text); /* fundo laranja escuro quando há texto branco pequeno (5:1) */
   /* ---- Cor: apoio ---- */
   --c-accent: #1E1B6E;         /* azul-marinho: ações secundárias, aba ativa */
@@ -242,6 +245,8 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .cc-mini { flex: none; width: 230px; background: var(--c-surface); border-radius: var(--r-lg); padding: var(--sp-4); scroll-snap-align: start; text-align: left; box-shadow: var(--sh-1); }
 .cc-mini .bar { height: 6px; border-radius: 6px; background: var(--c-neutral-soft); overflow: hidden; margin-top: var(--sp-2); }
 .cc-mini .bar i { display: block; height: 100%; background: var(--c-brand); }
+.cc-mini .bar.is-near i, .lim-meter.is-near i { background: var(--c-warn); }
+.cc-mini .bar.is-over i, .lim-meter.is-over i { background: var(--c-danger); }
 .dots-nav { display: flex; justify-content: center; gap: 6px; }
 .dots-nav i { width: 6px; height: 6px; border-radius: 6px; background: var(--c-line-strong); transition: width .2s; }
 .dots-nav i.on { width: 18px; background: var(--c-text); }
@@ -270,11 +275,13 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 
 /* ---------- Folhas (sheets) ---------- */
 .overlay { position: fixed; inset: 0; background: var(--c-overlay); z-index: 50; display: flex; align-items: flex-end; justify-content: center; animation: fade .18s ease; }
-.sheet { background: var(--c-bg); width: 100%; max-width: var(--sheet-max); max-height: 92vh; overflow-y: auto; border-radius: var(--r-xl) var(--r-xl) 0 0; padding: var(--sp-2) var(--sp-4) calc(var(--sp-5) + var(--safe-b)); animation: up .22s ease; }
-.sheet .grab { width: 40px; height: 5px; border-radius: 5px; background: var(--c-line-strong); margin: 0 auto var(--sp-2); }
+.sheet { background: var(--c-bg); width: 100%; max-width: var(--sheet-max); max-height: 92vh; overflow-y: auto; border-radius: var(--r-xl) var(--r-xl) 0 0; padding: 0 var(--sp-4) calc(var(--sp-5) + var(--safe-b)); animation: up .22s ease; }
+/* alça fixa junto com o título: faixa grudada no topo com a pílula desenhada no ::before */
+.sheet .grab { position: sticky; top: 0; z-index: 3; height: var(--sp-5); margin: 0 calc(-1 * var(--sp-4)); background: var(--c-bg); display: flex; align-items: center; justify-content: center; }
+.sheet .grab::before { content: ''; width: 40px; height: 5px; border-radius: 5px; background: var(--c-line-strong); }
 .sheet h3 { font-size: var(--fs-headline); margin: 6px 0 var(--sp-3); display: flex; align-items: center; gap: var(--sp-2); }
 /* Título fica preso no topo ao rolar formulários longos: o X de fechar está sempre à mão */
-.sheet .sheet-head { position: sticky; top: calc(-1 * var(--sp-2)); z-index: 2; background: var(--c-bg); margin: 0 calc(-1 * var(--sp-4)) var(--sp-3); padding: var(--sp-1) var(--sp-4); }
+.sheet .sheet-head { position: sticky; top: var(--sp-5); z-index: 2; background: var(--c-bg); margin: 0 calc(-1 * var(--sp-4)) var(--sp-3); padding: var(--sp-1) var(--sp-4); }
 .sheet h3 span { flex: 1; }
 @keyframes up { from { transform: translateY(40px); opacity: .4 } }
 @keyframes fade { from { opacity: 0 } }
@@ -358,6 +365,8 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 /* ---------- Componentes compartilhados (v28) ---------- */
 .card-title { font-size: var(--fs-callout); font-weight: var(--fw-semibold); color: var(--c-text); margin-bottom: var(--sp-1); }
 .sum-lbl { font-size: var(--fs-callout); color: var(--c-text-2); font-weight: var(--fw-medium); }
+/* saldo na casa dos milhões: no celular desce para o tamanho de resumo e não quebra no meio do número */
+@media (max-width: 480px) { .bal-value.is-long { font-size: var(--fs-sum); } }
 .sum-value { font-size: var(--fs-sum); font-weight: var(--fw-bold); letter-spacing: -.4px; line-height: var(--lh-tight); font-variant-numeric: tabular-nums; margin: var(--sp-1) 0 var(--sp-2); overflow-wrap: anywhere; }
 .note { font-size: var(--fs-caption); color: var(--c-text-2); line-height: var(--lh-body); margin: var(--sp-3) 0 0; }
 .btns-flush { margin-top: 0; }
@@ -379,6 +388,7 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .day-head { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-caption); font-weight: var(--fw-semibold); color: var(--c-text-2); padding: var(--sp-3) 0 var(--sp-1); border-top: 1px solid var(--c-line); font-variant-numeric: tabular-nums; }
 .day-head:first-child { border-top: 0; padding-top: var(--sp-1); }
 .day-head .grow { flex: 1; color: var(--c-text); }
+.day-head .day-net-lbl { font-weight: var(--fw-regular); color: var(--c-text-2); }
 .day-head + .item { border-top: 0; }
 .type-row { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-2) 0; font-size: var(--fs-callout); }
 .type-row .ico { color: var(--c-brand); display: grid; }
@@ -388,6 +398,7 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .inv-list { margin-top: var(--sp-2); border-top: 1px solid var(--c-line); }
 .inv-list .link-row .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .inv-list .link-row .t { font-weight: var(--fw-semibold); }
+.inv-list .inv-st { margin-top: var(--sp-1); }
 
 /* Cartões */
 .cc .cc-lbl { font-size: var(--fs-caption); opacity: .85; margin-top: 6px; }

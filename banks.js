@@ -391,10 +391,11 @@ function txRow(t) {
     <div class="grow"><div class="t">${esc(t.name)}</div><div class="s">${esc(sub)}</div></div>
     <div class="v ${inc ? 'pos' : ''}">${inc ? '+ ' : '- '}${money(Math.abs(t.amount))}</div></button>`;
 }
-// Cabeçalho de dia com o saldo do dia (entradas menos saídas, sem transferências entre contas)
+// Cabeçalho de dia com o movimento líquido do dia (entradas menos saídas, sem transferências entre contas).
+// Não é o saldo da conta no fim do dia: por isso o rótulo "Movimento".
 const dayHeader = (d, list = []) => {
   const net = round2(list.filter(t => !t.own).reduce((s, t) => s + t.amount, 0));
-  return `<div class="day-head"><span class="grow">${dayLabel(d)}</span>${list.length ? `<span class="${net > 0 ? 'pos' : ''}">${net > 0 ? '+ ' : net < 0 ? '- ' : ''}${money(Math.abs(net))}</span>` : ''}</div>`;
+  return `<div class="day-head"><span class="grow">${dayLabel(d)}</span>${list.length ? `<span class="day-net-lbl">Movimento</span><span class="${net > 0 ? 'pos' : ''}">${net > 0 ? '+ ' : net < 0 ? '- ' : ''}${money(Math.abs(net))}</span>` : ''}</div>`;
 };
 // Estado vazio padrão: ícone, título, texto e próxima ação
 const emptyState = (icon, title, text, actions = '') => `<div class="empty-state"><span class="es-ic">${ic(icon)}</span><div class="es-t">${title}</div><p class="es-p">${text}</p>${actions ? `<div class="btns">${actions}</div>` : ''}</div>`;
@@ -438,12 +439,12 @@ function viewExt() {
     body = !state.cards.length ? card(emptyState('card', 'Nenhum cartão cadastrado', 'Cadastre seus cartões com dia de fechamento e vencimento para ver aqui as faturas e as compras no crédito.', `<button class="btn primary" data-action="new" data-kind="card">Adicionar cartão</button>`)) : `
       <div class="cols"><div>
         ${card(`<div class="sum-lbl">Faturas que vencem em ${monthLabel(ym)}</div><div class="sum-value">${money(total)}</div>
-          <div class="inv-list">${rows.map(({ c, inv }) => `<button class="link-row" data-action="open-card-id" data-id="${c.id}" data-ym="${ym}"><span class="mc"><i></i><i></i></span><span class="grow"><span class="t">${esc(c.name)}</span><span class="small">Vence ${shortDate(inv.due)}${inv.total > 0 ? ` · <span class="badge ${inv.status === 'paga' ? 'ok' : inv.status === 'vencida' ? 'late' : ''}">${inv.status}</span>` : ''}</span></span><b>${money(inv.total)}</b>${ic('right', 'chev')}</button>`).join('')}</div>
+          <div class="inv-list">${rows.map(({ c, inv }) => `<button class="link-row" data-action="open-card-id" data-id="${c.id}" data-ym="${ym}"><span class="mc"><i></i><i></i></span><span class="grow"><span class="t">${esc(c.name)}</span><span class="small">Vence ${shortDate(inv.due)}</span>${inv.total > 0 ? `<span class="inv-st"><span class="badge ${inv.status === 'paga' ? 'ok' : inv.status === 'vencida' ? 'late' : ''}">${inv.status}</span></span>` : ''}</span><b>${money(inv.total)}</b>${ic('right', 'chev')}</button>`).join('')}</div>
           <p class="note">Fatura no mês errado? Toque nela e use <b>Mudar mês desta fatura</b>.</p>`)}
       </div><div>
         <div class="section-title">Compras no crédito</div>
         ${rows.map(({ c, inv }) => inv.items.length ? card(`<div class="card-head"><span class="mc"><i></i><i></i></span><span class="grow strong">${esc(c.name)}</span><b>${money(inv.total)}</b></div>
-          ${inv.items.map(x => cardItemRow(x, true)).join('')}`) : '').join('') || card(emptyState('cart', 'Nenhuma compra neste mês', 'As compras das faturas que vencem neste mês aparecem aqui, com parcela e categoria.'))}
+          ${inv.items.map(x => cardItemRow(x, true)).join('')}`) : '').join('') || card(emptyState('cart', 'Nenhuma compra neste mês', 'As compras das faturas que vencem neste mês aparecem aqui, com parcela e categoria.', `<button class="btn outline" data-action="new" data-kind="expense">+ Nova compra</button>`))}
       </div></div>`;
   }
   return `${pageTitle('Extrato')}<div class="wrap ext">${seg}${months}${body}</div>`;
