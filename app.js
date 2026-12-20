@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '39 · correções: textos e estados';
+const APP_VERSION = '40 · correções: confirmações e login';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -939,7 +939,10 @@ document.addEventListener('click', e => {
     case 'ics': exportIcs(); break;
     case 'export': exportBackup(); break;
     case 'restore-backup': importBackup(); break;
-    case 'wipe': if (confirm('Apagar todos os dados deste aparelho? Isso não pode ser desfeito.' + (localStorage.getItem('planner.sync') ? ' A sincronização será desligada neste aparelho; a cópia na nuvem continua.' : ''))) { localStorage.removeItem('planner.sync'); replaceState(blank()); render(); toast('Dados apagados'); } break;
+    case 'wipe': if (!confirm('Apagar todos os dados deste aparelho? Isso não pode ser desfeito.' + (localStorage.getItem('planner.sync') ? ' A sincronização será desligada neste aparelho; a cópia na nuvem continua.' : ''))) break;
+      // segunda confirmação: digitar APAGAR
+      if ((prompt('Última confirmação: digite APAGAR para apagar tudo deste aparelho.') || '').trim().toUpperCase() !== 'APAGAR') { toast('Nada foi apagado'); break; }
+      { localStorage.removeItem('planner.sync'); replaceState(blank()); render(); toast('Dados apagados'); } break;
   }
 });
 

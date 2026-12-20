@@ -415,7 +415,7 @@ function loginHtml() {
       ${up ? field('Repita a senha', `<input name="pass2" type="password" minlength="8" autocomplete="new-password" required>`) + '<p class="login-hint"><b>Anote a senha:</b> ela criptografa seus dados e não pode ser recuperada.</p>' : ''}
       <button class="btn primary">${up ? 'Criar conta' : 'Entrar com e-mail'}</button>
       <div class="msg" id="login-msg"></div>
-      <details class="login-log"><summary>Diagnóstico do login</summary><pre id="login-log">${esc(loginLogText())}</pre><p class="login-hint">O diagnóstico inclui o e-mail da conta. Envie só para quem está ajudando você.</p><button type="button" class="btn ghost mt-2" data-login="copylog">Copiar diagnóstico</button></details></form>`;
+      <details class="login-log"><summary>Diagnóstico do login</summary><pre id="login-log">${esc(loginLogText())}</pre><p class="login-hint">O e-mail da conta aparece mascarado (ex.: ar•••@gmail.com). Envie só para quem está ajudando você.</p><button type="button" class="btn ghost mt-2" data-login="copylog">Copiar diagnóstico</button></details></form>`;
 }
 function showLogin(onOk) {
   ui.gate = true; lg.onOk = onOk; lg.step = 'start'; lg.g = null; lg.alert = null;
@@ -502,9 +502,11 @@ function logLogin(m) {
   const d = new Date();
   l.push(`${d.toLocaleDateString('pt-BR').slice(0, 5)} ${d.toLocaleTimeString('pt-BR')} ${m}`); while (l.length > 60) l.shift();
   localStorage.setItem(LGLOG_KEY, JSON.stringify(l));
-  const el = $('#login-log'); if (el) el.textContent = l.join('\n');
+  const el = $('#login-log'); if (el) el.textContent = maskEmails(l.join('\n'));
 }
-const loginLogText = () => { try { return (JSON.parse(localStorage.getItem(LGLOG_KEY)) || []).join('\n'); } catch { return ''; } };
+// E-mail mascarado no que aparece e no que é copiado (ex.: ar•••@gmail.com); o registro local fica igual
+const maskEmails = s => s.replace(/([A-Za-z0-9._%+-]{1,2})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+)/g, '$1•••@$2');
+const loginLogText = () => { try { return maskEmails((JSON.parse(localStorage.getItem(LGLOG_KEY)) || []).join('\n')); } catch { return ''; } };
 function fbCompat() {
   if (GAUTH.auth) return Promise.resolve(GAUTH.auth);
   return GAUTH.loading ||= (async () => {
@@ -620,6 +622,8 @@ function checkRedirectReturn() {
     localStorage.removeItem(REDIR_KEY);
     if (!fresh) return;
     logLogin('retorno do Google veio vazio (' + why + ') · domínio ' + authHost() + ' · ' + (isStandalone() ? 'app instalado' : 'navegador'));
+    // No endereço novo o retorno vazio é, na prática, o Cancelar dentro da folha do Google
+    if (/\.(web\.app|firebaseapp\.com)$/.test(location.hostname)) return loginAlert('Login com Google cancelado. Nada foi alterado. Se você não cancelou, toque em "Diagnóstico do login" para copiar os detalhes.', 'planner/cancelado');
     loginAlert('O Google voltou sem confirmar a conta. No app instalado pelo endereço antigo isso é esperado: use o app do endereço planner-sync-f5219.web.app. Toque em "Diagnóstico do login" para copiar os detalhes.', 'planner/retorno-vazio');
   };
   fbCompat().then(auth => auth.getRedirectResult().then(r => {
