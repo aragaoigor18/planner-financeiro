@@ -130,7 +130,7 @@ async function pushRemote(c, rev, prevTime, keepalive) {
     throw new Error(fsErr(j));
   }
   const wr = j.writeResults || [];
-  return { time: (wr[wr.length - 1] || {}).updateTime || j.commitTime, seq };
+  return { time: (wr[wr.length - 1] || {}).updateTime || j.commitTime, seq, kb: Math.round(body.length / 1024), ka: !!keepalive && body.length < 60000 };
 }
 
 // ---------- Junção (quando os dois aparelhos mudaram) ----------
@@ -230,8 +230,9 @@ async function flushOnHide() {
   sy.busy = true; clearTimeout(sy.timer);
   try {
     const r = await pushRemote(c, (c.rev || 0) + 1, c.metaTime, true);
-    updCfg(x => { x.rev = (c.rev || 0) + 1; x.metaTime = r.time; x.sentSeq = Math.max(x.sentSeq || 0, r.seq); x.lastOk = x.lastPushAt = new Date().toISOString(); x.lastErr = ''; });
-  } catch (e) { console.warn('envio ao fechar', e); }
+    updCfg(x => { x.rev = (c.rev || 0) + 1; x.metaTime = r.time; x.sentSeq = Math.max(x.sentSeq || 0, r.seq); x.lastOk = x.lastPushAt = new Date().toISOString(); x.lastErr = '';
+      x.lastHide = `enviado · ${r.kb} KB${r.ka ? '' : ' (acima de 60 KB: o iOS pode cortar; o que faltar sobe ao abrir)'} · ${new Date().toISOString()}`; });
+  } catch (e) { console.warn('envio ao fechar', e); updCfg(x => { x.lastHide = `não enviado (${e.message || e}): sobe ao abrir · ${new Date().toISOString()}`; }); }
   finally { sy.busy = false; paintSync(); }
 }
 
@@ -311,6 +312,7 @@ function diagRows(c, remote, print) {
     ['Último sucesso', dt(c.lastOk), 'sync'],
     ['Último erro', c.lastErr ? `${c.lastErr} · ${dt(c.lastErrAt)}` : 'nenhum', 'sync'],
     ['Impressão digital dos dados', print || '…', 'sync'],
+    ['Último envio ao fechar', c.lastHide ? c.lastHide.replace(/ · (\d{4}-[^ ]+)$/, (_, t) => ' · ' + ago(t)) : '—', 'sync'],
     ['Lançamentos', String(state.entries.length), 'data'],
     ['Contas fixas', String(state.recurring.length), 'data'],
     ['Movimentos de conta', String(state.tx.length), 'data'],

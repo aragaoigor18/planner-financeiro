@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '41 · correções: corridas e diagnóstico';
+const APP_VERSION = '42 · correções: offline e erros';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -354,9 +354,24 @@ function renderTabs() {
 function render() {
   renderTabs();
   const v = { home: viewHome, ext: viewExt, cal: viewCal, pay: viewPay, cards: viewCards, menu: viewMenu, profile: viewProfile, bills: viewBills, rides: viewRides }[ui.tab] || viewHome;
-  $('#view').innerHTML = v();
-  if (ui.tab === 'cards') bindCardStrip();
+  // Uma tela que falhar ao desenhar não deixa o app em branco: mostra o erro e caminhos de volta
+  let html;
+  try { html = v(); } catch (e) {
+    console.error(e);
+    html = `<div class="wrap view-err">${card(emptyState('warn', 'Esta tela não abriu', 'Seus dados continuam guardados neste aparelho. Toque em Tentar de novo; se continuar, volte ao Início e copie o Diagnóstico.', `<button class="btn primary" data-action="retry-render">Tentar de novo</button>${ui.tab !== 'home' ? '<button class="btn outline" data-tab="home">Ir para o Início</button>' : ''}`))}</div>`;
+  }
+  $('#view').innerHTML = `<div class="wrap net-wrap" id="net-strip" hidden></div>` + html;
+  paintNet();
+  if (ui.tab === 'cards' && !$('.view-err')) bindCardStrip();
 }
+// Faixa "sem internet": o app segue funcionando com os dados deste aparelho
+function paintNet() {
+  const el = $('#net-strip'); if (!el) return;
+  el.hidden = navigator.onLine; $('#view').classList.toggle('is-offline', !navigator.onLine);
+  el.innerHTML = navigator.onLine ? '' : `<div class="alert-strip warn" role="status">${ic('warn')}<span class="grow"><b>Sem internet.</b> Tudo continua funcionando neste aparelho; a sincronização volta sozinha.</span></div>`;
+}
+window.addEventListener('online', paintNet);
+window.addEventListener('offline', paintNet);
 const initialsOf = () => (state.profile.name || 'Eu').split(/\s+/).map(s => s[0]).slice(0, 2).join('').toUpperCase();
 const PHOTO_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
 const avatarHtml = (cls = '') => state.profile.photo && PHOTO_RE.test(state.profile.photo)
@@ -881,6 +896,7 @@ document.addEventListener('click', e => {
       break;
     case 'onboard': sheetName(); ui.onboard = 1; break;
     case 'demo': loadDemo(); break;
+    case 'retry-render': render(); break;
     case 'edit-balance': hasAccounts() ? (ui.tab = 'profile', render()) : sheetBalance(); break;
     case 'edit-fullname': openSheet(`${sheetHead('Nome completo')}<form data-form="fullname">${field('Como aparece nos extratos', `<input name="fullName" value="${esc(state.profile.fullName || '')}">`)}<p class="sheet-hint">Usado para reconhecer Pix e transferências entre as suas próprias contas.</p><div class="btns"><button class="btn primary">Salvar</button></div></form>`); break;
     case 'new-acc': formAccount(); break;

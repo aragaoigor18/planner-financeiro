@@ -428,6 +428,10 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .month-pill h2::first-letter { text-transform: uppercase; }
 .alert-strip.warn { background: var(--c-warn-soft); color: var(--c-text); }
 .alert-strip.warn svg.i { color: var(--c-warn); }
+/* faixa sem internet: ela ocupa a área do entalhe; o cabeçalho logo abaixo deixa de reservar esse espaço */
+.net-wrap { padding-top: calc(var(--safe-t) + var(--sp-2)); }
+#view.is-offline > :not(.net-wrap) { --safe-t: 0px; }
+.net-wrap .alert-strip { margin-bottom: 0; }
 .rides-page .alert-strip { margin-top: 0; margin-bottom: var(--sp-3); }
 
 /* Perfil */
