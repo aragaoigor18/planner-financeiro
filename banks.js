@@ -756,7 +756,28 @@ function moveInvoice(cardId, from, to) {
   if (state.skipInv) delete state.skipInv[kt];
   return true;
 }
-function cleanupState() { try { if (dedupeImportedInvoices()) save(); } catch (e) { console.warn(e); } }
+// Ajustes avulsos (x:) que já não contam: anteriores à abertura da conta a que pertencem (sem contas
+// cadastradas, à abertura do perfil). Trava: se qualquer saldo mostrado mudar, não apaga nada.
+// Com contas, o saldo do perfil não aparece em lugar nenhum, por isso não entra no critério.
+function cleanupStaleAdj() {
+  const A = state.paidAdj || {}, first = state.accounts[0], ids = new Set(state.accounts.map(c => c.id));
+  const stale = Object.keys(A).filter(k => {
+    if (!k.startsWith('x:')) return false;
+    const x = A[k]; if (!x || typeof x !== 'object' || x.pending) return false;
+    if (!first) return !adjActive(x, state.profile.baseAt);
+    const acc = state.accounts.find(c => c.id === (ids.has(x.acc) ? x.acc : first.id));
+    return !adjActive(x, acc.baseAt);
+  });
+  if (!stale.length) return 0;
+  const bals = () => JSON.stringify(first ? state.accounts.map(a => accBal(a)) : [profBal()]);
+  const before = bals(), saved = stale.map(k => [k, A[k]]);
+  for (const k of stale) delete A[k];
+  if (bals() !== before) { for (const [k, v] of saved) A[k] = v; console.warn('limpeza de ajustes cancelada: saldo mudaria'); return 0; }
+  return stale.length;
+}
+function cleanupState() {
+  try { const a = dedupeImportedInvoices(), b = cleanupStaleAdj(); if (a || b) save(); } catch (e) { console.warn(e); }
+}
 function sheetCardTx(id) {
   const t = state.cardTx.find(x => x.id === id); if (!t) return;
   const c = state.cards.find(x => x.id === t.cardId);

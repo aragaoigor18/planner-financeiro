@@ -295,6 +295,12 @@ async function dataPrint() { // "impressão digital" dos dados: igual nos dois a
     if (Array.isArray(v)) v = v.map(x => { const { upd, dev, ...rest } = x || {}; return rest; }).sort((a, b) => String(a.id).localeCompare(String(b.id)));
     o[k] = v;
   }
+  // Horários internos (hora da abertura, hora em que um pagamento venceu em cada aparelho) não entram:
+  // mudam de um aparelho para o outro sem mudar nada que você vê. No lugar entram os saldos calculados.
+  o.accounts = (o.accounts || []).map(a => { const { baseAt, ...rest } = a || {}; return rest; });
+  if (o.profile) { const { baseAt, ...rest } = o.profile; o.profile = rest; }
+  if (o.paidAdj) o.paidAdj = Object.fromEntries(Object.entries(o.paidAdj).map(([k, x]) => { if (!x || typeof x !== 'object') return [k, x]; const { at, ...rest } = x; return [k, rest]; }));
+  o.saldos = [...state.accounts.map(a => [a.id, accBal(a)]), ['perfil', profBal()]];
   const h = new Uint8Array(await crypto.subtle.digest('SHA-256', te.encode(canon(o))));
   return toHex(h.slice(0, 4)).toUpperCase();
 }

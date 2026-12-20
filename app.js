@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '42 · correções: offline e erros';
+const APP_VERSION = '43 · lógica: impressão digital, ajustes e migração';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -110,6 +110,9 @@ function load() {
 // Migração automática: o saldo que estava gravado vira a abertura, com a hora da migração.
 function migrateState(s, at = Date.now()) {
   if ((s.v || 0) >= 3) return s;
+  // Dado antigo vindo da nuvem (at = 1): o saldo gravado já incluía todos os pagamentos registrados até ali,
+  // então a abertura vale a partir do último ajuste dele (antes era 1 e esses ajustes eram somados de novo)
+  if (at === 1) { const ts = Object.values(s.paidAdj || {}).map(x => x && x.at).filter(Number.isFinite); if (ts.length) at = Math.max(...ts); }
   const r2 = n => Math.round((+n || 0) * 100) / 100;
   for (const a of s.accounts || []) { if (a.base == null) { a.base = r2(a.balance); a.baseAt = at; } delete a.balance; }
   const p = s.profile ||= {};
