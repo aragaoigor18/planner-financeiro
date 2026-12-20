@@ -432,6 +432,21 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .net-wrap { padding-top: calc(var(--safe-t) + var(--sp-2)); }
 #view.is-offline > :not(.net-wrap) { --safe-t: 0px; }
 .net-wrap .alert-strip { margin-bottom: 0; }
+/* Relatório do mês */
+.cmp-row { padding: var(--sp-2) 0; }
+.cmp-row .row { flex-wrap: wrap; column-gap: var(--sp-2); }
+.cmp-row b { display: inline-flex; align-items: center; gap: var(--sp-1); white-space: nowrap; }
+.cmp-row .small { margin-top: 2px; }
+.cmp-ic { width: 14px; height: 14px; }
+.report-acts { margin-top: var(--sp-3); }
+.rep-kv .grow { display: flex; flex-direction: column; }
+/* Impressão / PDF pela impressão do navegador: só o conteúdo do relatório */
+@media print {
+  .tabbar, .fab, .toast, #sheet-root, .net-wrap, .page-title .icon-btn, .page-title .avatar-btn, .report-acts, .month-pill .icon-btn, .report-page .btns { display: none !important; }
+  #view { margin: 0 !important; padding: 0 !important; }
+  body { background: var(--c-surface); }
+  .card { box-shadow: none; border: 1px solid var(--c-line); break-inside: avoid; }
+}
 .rides-page .alert-strip { margin-top: 0; margin-bottom: var(--sp-3); }
 
 /* Perfil */

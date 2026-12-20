@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '44 · lógica: faturas repetidas e relógio';
+const APP_VERSION = '45 · relatório do mês';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -356,7 +356,7 @@ function renderTabs() {
 }
 function render() {
   renderTabs();
-  const v = { home: viewHome, ext: viewExt, cal: viewCal, pay: viewPay, cards: viewCards, menu: viewMenu, profile: viewProfile, bills: viewBills, rides: viewRides }[ui.tab] || viewHome;
+  const v = { home: viewHome, ext: viewExt, cal: viewCal, pay: viewPay, cards: viewCards, menu: viewMenu, profile: viewProfile, bills: viewBills, rides: viewRides, report: viewReport }[ui.tab] || viewHome;
   // Uma tela que falhar ao desenhar não deixa o app em branco: mostra o erro e caminhos de volta
   let html;
   try { html = v(); } catch (e) {

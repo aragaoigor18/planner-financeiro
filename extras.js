@@ -5,6 +5,9 @@ P.camera = '<path d="M4 8h3l1.5-2.5h7L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1
 P.receipt = '<path d="M6 3h12v18l-2-1.4-2 1.4-2-1.4-2 1.4-2-1.4L6 21Z"/><path d="M9 8h6M9 11.5h6M9 15h4"/>';
 P.search = '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>';
 P.bell = '<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15Z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>';
+P.chart = '<path d="M4 20h16"/><path d="M7 16v-5M12 16V6M17 16v-8"/>';
+P.arrowUp = '<path d="M12 19V5M6 11l6-6 6 6"/>';
+P.arrowDown = '<path d="M12 5v14M6 13l6 6 6-6"/>';
 P.people = '<circle cx="9" cy="8" r="3.2"/><path d="M3 20c.7-3.4 3.2-5 6-5s5.3 1.6 6 5"/><circle cx="17" cy="9" r="2.6"/><path d="M16 14.6c2.4.1 4.3 1.6 5 4.4"/>';
 
 // ================= Menu (grade) =================
@@ -12,6 +15,7 @@ const MENU_ITEMS = [
   ['bills', 'Contas mensais', 'receipt', 'luz água internet aluguel conta fixa'],
   ['pay', 'Pagamentos', 'barcode', 'vencidos a vencer pagos boleto'],
   ['cal', 'Calendário', 'calendar', 'agenda dia saldo previsto'],
+  ['report', 'Relatório do mês', 'chart', 'resumo mensal categorias gastos comparativo pdf imprimir'],
   ['rides', 'Corridas Uber e 99', 'car', 'uber 99 corrida transporte'],
   ['cards', 'Cartões', 'card', 'fatura crédito limite'],
   ['@accounts', 'Contas bancárias', 'bank', 'itaú santander mercado pago saldo'],
@@ -153,11 +157,15 @@ function ridesOf(ym) {
   }
   return out.sort((a, b) => b.date.localeCompare(a.date));
 }
-function viewRides() {
-  const ym = ui.rideYm || (ui.rideYm = ymOf(todayStr()));
+// Números de Corridas do mês: os mesmos na aba Corridas e no Relatório
+function rideStats(ym) {
   const list = ridesOf(ym), tot = round2(list.reduce((s, r) => s + r.amount, 0));
   const by = k => { const m = {}; for (const r of list) m[r[k] || ''] = round2((m[r[k] || ''] || 0) + r.amount); return m; };
-  const who = by('who'), app = by('app'), rc = rideCard();
+  return { list, tot, who: by('who'), app: by('app') };
+}
+function viewRides() {
+  const ym = ui.rideYm || (ui.rideYm = ymOf(todayStr()));
+  const { list, tot, who, app } = rideStats(ym), rc = rideCard();
   const split = (label, v) => `<div class="type-row"><span class="grow"><span class="row"><span class="grow">${label}</span><b>${money(v || 0)}</b></span><span class="meter"><i style="width:${tot > 0 && v > 0 ? Math.max(3, Math.min(100, v / tot * 100)) : 0}%"></i></span></span></div>`;
   const groups = {}; for (const r of list) (groups[r.date] ||= []).push(r);
   // corridas sem dono de todos os meses (não só do mês aberto); a faixa abre uma fila, uma por vez
@@ -340,4 +348,88 @@ document.addEventListener('submit', e => {
   const amount = posMoney(d.amount, 'o valor da corrida'); if (amount === null) return;
   addRide({ id: d.id || null, amount, app: d.app, who: d.who, date: d.date, cardId: d.cardId });
   closeSheet(); render(); toast('Corrida registrada');
+}, true);
+
+// ================= Relatório do mês =================
+// Só junta números que as outras telas já calculam: Extrato (contaSummary/creditOfMonth), Contas mensais
+// (billsOf) e Corridas (rideStats). Categorias = saídas da conta (as do Extrato) + compras das faturas do mês.
+function reportData(ym) {
+  const s = contaSummary(contaTxOfMonth(ym)), res = round2(s.in - s.out - s.fatura);
+  const cats = {};
+  for (const t of contaTxOfMonth(ym)) if (!t.own && !(t.type === 'fatura') && t.amount < 0) cats[t.category || 'outros'] = round2((cats[t.category || 'outros'] || 0) - t.amount);
+  const credit = creditOfMonth(ym);
+  for (const { inv } of credit) for (const x of inv.items) cats[x.e.category || 'outros'] = round2((cats[x.e.category || 'outros'] || 0) + x.p.amount);
+  const catList = Object.entries(cats).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+  const b = billsOf(ym), r = rideStats(ym);
+  const cardTot = round2(credit.reduce((t, x) => t + x.inv.total, 0));
+  return { s, res, catList, catTot: round2(catList.reduce((t, [, v]) => t + v, 0)), credit, cardTot, bills: b, rides: r,
+    empty: !s.in && !s.out && !s.fatura && !catList.length && !b.all.length && !cardTot && !r.list.length };
+}
+const pctTxt = (cur, prev) => !prev ? '' : state.hidden ? ' · ••%' : ` · ${cur >= prev ? '+' : '−'}${Math.abs((cur - prev) / Math.abs(prev) * 100).toFixed(0)}%`;
+// Comparativo: seta pela direção do número; cor pelo que é bom (resultado subir é bom, saída subir é ruim)
+function cmpRow(label, cur, prev, upIsGood) {
+  const d = round2(cur - prev), good = d === 0 ? null : (d > 0) === upIsGood;
+  return `<div class="cmp-row"><div class="row"><span class="grow">${label}</span>
+    <b class="${good === null ? '' : good ? 'pos' : 'neg'}">${d === 0 ? 'igual' : `${ic(d > 0 ? 'arrowUp' : 'arrowDown', 'cmp-ic')}${d > 0 ? '+ ' : '- '}${money(Math.abs(d))}`}</b></div>
+    <div class="small">${cap(monthLabel(ymAdd(ui.repYm, -1)))}: ${money(prev)}${d === 0 ? '' : pctTxt(cur, prev)}</div></div>`;
+}
+function viewReport() {
+  const ym = ui.repYm || (ui.repYm = ymOf(todayStr()));
+  const D = reportData(ym), P = reportData(ymAdd(ym, -1)), accs = hasAccounts();
+  const nav = card(`<div class="monthnav month-pill"><button class="icon-btn" data-action="rep-prev" aria-label="Mês anterior">${ic('left')}</button><h2>${monthYear(ym)}</h2><button class="icon-btn" data-action="rep-next" aria-label="Próximo mês">${ic('right')}</button></div>`);
+  if (D.empty) return `${pageTitle('Relatório do mês', 'menu')}<div class="wrap report-page">${nav}${card(emptyState('chart', `Nada em ${monthLabel(ym)}`, 'Sem movimentos, contas, faturas ou corridas neste mês. Importe o extrato ou a fatura para o relatório se montar sozinho.', `<button class="btn primary" data-action="import">Importar extrato ou fatura</button>`))}</div>`;
+  const max = D.catList.length ? D.catList[0][1] : 0, top = D.catList.slice(0, 6), rest = round2(D.catList.slice(6).reduce((t, [, v]) => t + v, 0));
+  const catRow = (icon, name, v) => `<div class="type-row"><span class="ico">${ic(icon)}</span><span class="grow"><span class="row"><span class="grow">${name}</span><b>${money(v)}</b></span>${meterHtml(max > 0 ? Math.max(3, Math.min(100, v / max * 100)) : 0)}</span></div>`;
+  const R = D.rides, split = (label, v) => `<div class="kv"><span class="grow">${label}</span><b>${money(v || 0)}</b></div>`;
+  return `${pageTitle('Relatório do mês', 'menu')}
+  <div class="wrap report-page">${nav}
+    <div class="cols"><div>
+      ${card(accs && !(D.s.in || D.s.out || D.s.fatura) ? emptyState('list', `Sem movimento na conta em ${monthLabel(ym)}`, 'Importe o extrato do banco para ver entradas, saídas e o resultado do mês.', `<button class="btn outline" data-action="import">Importar extrato</button>`)
+        : accs ? `<div class="sum-lbl">Resultado de ${monthLabel(ym)}</div>
+        <div class="sum-value ${D.res < 0 ? 'neg' : D.res > 0 ? 'pos' : ''}">${D.res > 0 ? '+ ' : ''}${money(D.res)}</div>
+        <div class="kv"><span class="grow">Entradas</span><b class="pos">${money(D.s.in)}</b></div>
+        <div class="kv"><span class="grow">Saídas (Pix, débito, boletos…)</span><b>${money(D.s.out)}</b></div>
+        <div class="kv"><span class="grow">Pagamento de faturas</span><b>${money(D.s.fatura)}</b></div>
+        <div class="sep"></div><div class="card-title">Comparado com ${monthLabel(ymAdd(ym, -1))}</div>
+        ${cmpRow('Resultado', D.res, P.res, true)}${cmpRow('Saídas', D.s.out, P.s.out, false)}
+        <p class="note">Mesmos números do Extrato (conta corrente, todas as contas).</p>`
+        : emptyState('wallet', 'Sem contas cadastradas', 'Cadastre suas contas e importe o extrato para ver entradas, saídas e o resultado do mês.', `<button class="btn outline" data-action="new-acc">Adicionar conta</button>`))}
+      ${card(`<div class="card-title">Maiores categorias de saída</div>
+        ${top.length ? top.map(([k, v]) => catRow((CATS[k] || CATS.outros).icon, (CATS[k] || CATS.outros).name, v)).join('') + (rest > 0 ? catRow('tag', 'Demais categorias', rest) : '')
+          + `<div class="kv mt-2"><span class="grow">Total</span><b>${money(D.catTot)}</b></div><p class="note">Saídas da conta (sem pagamento de faturas) + compras das faturas que vencem no mês.</p>`
+          : emptyState('tag', 'Nenhuma saída no mês', 'As saídas da conta e as compras no cartão aparecem aqui por categoria.')}`)}
+    </div><div>
+      ${card(`<div class="card-title">Contas do mês</div>
+        <div class="sum-lbl">Total a pagar</div><div class="sum-value">${money(D.bills.tot)}</div>
+        ${billsSummary(D.bills.tot, D.bills.done)}
+        <div class="btns"><button class="btn outline" data-action="bills-go" data-ym="${ym}">Ver contas mensais</button></div>`)}
+      ${state.cards.length ? card(`<div class="card-title">Cartões</div>
+        ${D.credit.map(({ c, inv }) => `<div class="kv rep-kv"><span class="grow">${esc(c.name)}<span class="small">Vence ${shortDate(inv.due)}</span></span><b>${money(inv.total)}</b></div>`).join('')}
+        <div class="sep"></div><div class="kv"><span class="grow strong">Faturas do mês</span><b>${money(D.cardTot)}</b></div>`) : ''}
+      ${card(`<div class="card-title">Corridas Uber e 99</div>
+        ${R.list.length ? `<div class="sum-lbl">${R.list.length} corrida${R.list.length === 1 ? '' : 's'}</div><div class="sum-value">${money(R.tot)}</div>
+          ${split(esc(whoLabel('eu')), R.who.eu)}${split(esc(ridePartner()), R.who.esposa)}${R.who[''] ? split('Sem dono definido', R.who['']) : ''}
+          <div class="sep"></div>${split('Uber', R.app.uber)}${split('99', R.app['99'])}`
+          : emptyState('car', `Nenhuma corrida em ${monthLabel(ym)}`, 'As corridas lançadas e as das faturas importadas aparecem aqui.')}`)}
+    </div></div>
+    <div class="btns btns-flush report-acts"><button class="btn primary" data-action="rep-copy">${ic('receipt')} Copiar resumo</button><button class="btn outline" data-action="rep-print">Imprimir ou salvar PDF</button></div>
+  </div>`;
+}
+// Texto-resumo (respeita o olho: com valores ocultos, sai com os valores ocultos)
+function reportText(ym) {
+  const D = reportData(ym), P = reportData(ymAdd(ym, -1)), L = [`Relatório de ${monthYear(ym)} · Planner`];
+  if (hasAccounts()) L.push('', `Resultado: ${money(D.res)} (${monthLabel(ymAdd(ym, -1))}: ${money(P.res)})`, `Entradas: ${money(D.s.in)}`, `Saídas: ${money(D.s.out)} (${monthLabel(ymAdd(ym, -1))}: ${money(P.s.out)})`, `Pagamento de faturas: ${money(D.s.fatura)}`);
+  if (D.catList.length) L.push('', 'Maiores categorias de saída:', ...D.catList.slice(0, 6).map(([k, v]) => `• ${(CATS[k] || CATS.outros).name}: ${money(v)}`));
+  L.push('', `Contas do mês: ${money(D.bills.tot)} · pago ${money(D.bills.done)} · falta ${money(round2(D.bills.tot - D.bills.done))}`);
+  if (state.cards.length) L.push('', 'Faturas do mês:', ...D.credit.map(({ c, inv }) => `• ${c.name}: ${money(inv.total)}`), `Total: ${money(D.cardTot)}`);
+  if (D.rides.list.length) L.push('', `Corridas: ${D.rides.list.length} · ${money(D.rides.tot)} (${whoLabel('eu')} ${money(D.rides.who.eu || 0)} · ${ridePartner()} ${money(D.rides.who.esposa || 0)} · Uber ${money(D.rides.app.uber || 0)} · 99 ${money(D.rides.app['99'] || 0)})`);
+  return L.join('\n');
+}
+document.addEventListener('click', e => {
+  const a = e.target.closest('[data-action^="rep-"]'); if (!a) return;
+  e.stopImmediatePropagation();
+  const act = a.dataset.action;
+  if (act === 'rep-prev' || act === 'rep-next') { ui.repYm = ymAdd(ui.repYm, act === 'rep-prev' ? -1 : 1); render(); }
+  else if (act === 'rep-copy') { const t = reportText(ui.repYm); navigator.clipboard ? navigator.clipboard.writeText(t).then(() => toast(state.hidden ? 'Resumo copiado (com os valores ocultos)' : 'Resumo copiado'), () => toast('Não deu para copiar')) : toast('Não deu para copiar'); }
+  else if (act === 'rep-print') window.print();
 }, true);

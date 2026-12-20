@@ -397,6 +397,8 @@ const dayHeader = (d, list = []) => {
   const net = round2(list.filter(t => !t.own).reduce((s, t) => s + t.amount, 0));
   return `<div class="day-head"><span class="grow">${dayLabel(d)}</span>${list.length ? `<span class="day-net-lbl">Movimento</span><span class="${net > 0 ? 'pos' : ''}">${net > 0 ? '+ ' : net < 0 ? '- ' : ''}${money(Math.abs(net))}</span>` : ''}</div>`;
 };
+// Barra proporcional (a largura é dado): uma só para Extrato e Relatório
+const meterHtml = pct => `<span class="meter"><i style="width:${pct}%"></i></span>`;
 // Estado vazio padrão: ícone, título, texto e próxima ação
 const emptyState = (icon, title, text, actions = '') => `<div class="empty-state"><span class="es-ic">${ic(icon)}</span><div class="es-t">${title}</div><p class="es-p">${text}</p>${actions ? `<div class="btns">${actions}</div>` : ''}</div>`;
 
@@ -426,7 +428,7 @@ function viewExt() {
           <div class="kv"><span class="grow">Saídas (Pix, débito, boletos…)</span><b>${money(s.out)}</b></div>
           <div class="kv"><span class="grow">Pagamento de faturas</span><b>${money(s.fatura)}</b></div>
           ${s.own ? `<p class="note">Transferências entre suas contas ficam fora da soma: ${money(s.own)}</p>` : ''}`)}
-        ${types.length ? card(`<div class="card-title">Saídas por tipo</div>${types.map(([k, v]) => `<div class="type-row"><span class="ico">${ic((TX_TYPES[k] || TX_TYPES.outros).icon)}</span><span class="grow"><span class="row"><span class="grow">${(TX_TYPES[k] || TX_TYPES.outros).name}</span><b>${money(v)}</b></span><span class="meter"><i style="width:${max ? Math.max(3, v / max * 100) : 0}%"></i></span></span></div>`).join('')}`) : ''}
+        ${types.length ? card(`<div class="card-title">Saídas por tipo</div>${types.map(([k, v]) => `<div class="type-row"><span class="ico">${ic((TX_TYPES[k] || TX_TYPES.outros).icon)}</span><span class="grow"><span class="row"><span class="grow">${(TX_TYPES[k] || TX_TYPES.outros).name}</span><b>${money(v)}</b></span>${meterHtml(max ? Math.max(3, v / max * 100) : 0)}</span></div>`).join('')}`) : ''}
         <div class="btns btns-flush"><button class="btn outline" data-action="import">${ic('upload')} Importar extrato</button></div>
       </div><div>
         <div class="section-title">Lançamentos</div>
