@@ -120,17 +120,19 @@ async function pushRemote(c, rev, prevTime, keepalive) {
   for (let i = 0; i < n; i++) writes.push({ update: { name: base + 'p' + i, fields: { rev: iv(rev), data: sv(blob.slice(i * CHUNK, (i + 1) * CHUNK)) } } });
   writes.push({ update: { name: base + 'meta', fields: { rev: iv(rev), chunks: iv(n), at: sv(new Date().toISOString() + '|' + (c.device || '')), app: iv(APP_BUILD) } },
     currentDocument: prevTime ? { updateTime: prevTime } : { exists: false } });
-  const body = JSON.stringify({ writes });
+  const body = JSON.stringify({ writes }), t0 = Date.now();
   const r = await fetch(`https://firestore.googleapis.com/v1/projects/${encodeURIComponent(c.projectId)}/databases/(default)/documents:commit`, {
     method: 'POST', headers: { Authorization: 'Bearer ' + await fbToken(c), 'Content-Type': 'application/json' }, body, keepalive: !!keepalive && body.length < 60000 });
-  const j = await r.json().catch(() => ({}));
+  const j = await r.json().catch(() => ({})), t1 = Date.now();
   if (!r.ok) {
     const st = j.error && j.error.status;
     if (/FAILED_PRECONDITION|ABORTED|ALREADY_EXISTS|NOT_FOUND/.test(st || '')) throw Object.assign(new Error('Outro aparelho enviou ao mesmo tempo'), { conflict: true });
     throw new Error(fsErr(j));
   }
   const wr = j.writeResults || [];
-  return { time: (wr[wr.length - 1] || {}).updateTime || j.commitTime, seq, kb: Math.round(body.length / 1024), ka: !!keepalive && body.length < 60000 };
+  // relógio deste aparelho × hora do servidor do Firebase no envio (meio do caminho da requisição)
+  const srv = Date.parse(j.commitTime || ''), skew = Number.isFinite(srv) ? Math.round((t0 + t1) / 2 - srv) : null;
+  return { time: (wr[wr.length - 1] || {}).updateTime || j.commitTime, seq, skew, kb: Math.round(body.length / 1024), ka: !!keepalive && body.length < 60000 };
 }
 
 // ---------- Junção (quando os dois aparelhos mudaram) ----------
@@ -203,7 +205,7 @@ async function syncNow(reason = '') {
         const rev = (remote ? remote.rev : 0) + 1;
         try {
           const r = await pushRemote(syncCfg(), rev, remote ? remote.time : null, reason === 'hide');
-          updCfg(x => { x.rev = rev; x.metaTime = r.time; x.sentSeq = Math.max(x.sentSeq || 0, r.seq); x.lastPushAt = new Date().toISOString(); });
+          updCfg(x => { x.rev = rev; x.metaTime = r.time; x.sentSeq = Math.max(x.sentSeq || 0, r.seq); x.lastPushAt = new Date().toISOString(); if (r.skew != null) x.skew = r.skew; });
           if (force) localStorage.removeItem(FORCE_KEY);
         } catch (e) { if (e.conflict && attempt < 5) continue; throw e; }
       }
@@ -230,7 +232,7 @@ async function flushOnHide() {
   sy.busy = true; clearTimeout(sy.timer);
   try {
     const r = await pushRemote(c, (c.rev || 0) + 1, c.metaTime, true);
-    updCfg(x => { x.rev = (c.rev || 0) + 1; x.metaTime = r.time; x.sentSeq = Math.max(x.sentSeq || 0, r.seq); x.lastOk = x.lastPushAt = new Date().toISOString(); x.lastErr = '';
+    updCfg(x => { x.rev = (c.rev || 0) + 1; x.metaTime = r.time; x.sentSeq = Math.max(x.sentSeq || 0, r.seq); x.lastOk = x.lastPushAt = new Date().toISOString(); x.lastErr = ''; if (r.skew != null) x.skew = r.skew;
       x.lastHide = `enviado · ${r.kb} KB${r.ka ? '' : ' (acima de 60 KB: o iOS pode cortar; o que faltar sobe ao abrir)'} · ${new Date().toISOString()}`; });
   } catch (e) { console.warn('envio ao fechar', e); updCfg(x => { x.lastHide = `não enviado (${e.message || e}): sobe ao abrir · ${new Date().toISOString()}`; }); }
   finally { sy.busy = false; paintSync(); }
@@ -304,6 +306,13 @@ async function dataPrint() { // "impressão digital" dos dados: igual nos dois a
   const h = new Uint8Array(await crypto.subtle.digest('SHA-256', te.encode(canon(o))));
   return toHex(h.slice(0, 4)).toUpperCase();
 }
+// Diferença para a hora do servidor, medida no último envio. Acima de 2 min a junção Mac × iPhone pode errar.
+function clockLine(skew) {
+  if (skew == null) return 'medido no próximo envio';
+  const a = Math.abs(skew), txt = a < 60000 ? (a / 1000).toFixed(1).replace('.', ',') + ' s' : Math.round(a / 60000) + ' min';
+  if (a <= 120000) return `certo (diferença de ${txt})`;
+  return `${skew > 0 ? 'adiantado' : 'atrasado'} ${txt}: ative a hora automática (Ajustes → Geral → Data e Hora)`;
+}
 function diagRows(c, remote, print) {
   const dt = iso => iso ? `${ago(iso)} (${new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'medium' })})` : '—';
   // cada linha: [rótulo, valor, grupo]; o grupo decide em que cartão ela aparece (não a posição)
@@ -318,6 +327,8 @@ function diagRows(c, remote, print) {
     ['Último sucesso', dt(c.lastOk), 'sync'],
     ['Último erro', c.lastErr ? `${c.lastErr} · ${dt(c.lastErrAt)}` : 'nenhum', 'sync'],
     ['Impressão digital dos dados', print || '…', 'sync'],
+    ['Relógio deste aparelho', clockLine(c.skew), 'dev'],
+    ['Faturas repetidas removidas', (() => { try { const l = JSON.parse(localStorage.getItem('planner.dedupelog')) || []; return l.length ? l.slice(-3).reverse().map(s => s.replace(/^(\S+) · /, (_, t) => ago(t) + ' · ')).join(' | ') : 'nenhuma'; } catch { return 'nenhuma'; } })(), 'data'],
     ['Último envio ao fechar', c.lastHide ? c.lastHide.replace(/ · (\d{4}-[^ ]+)$/, (_, t) => ' · ' + ago(t)) : '—', 'sync'],
     ['Lançamentos', String(state.entries.length), 'data'],
     ['Contas fixas', String(state.recurring.length), 'data'],
@@ -331,6 +342,7 @@ function diagRows(c, remote, print) {
 // Resumo do diagnóstico em uma frase (só leitura: compara o que já foi consultado)
 function diagVerdict(c, remote) {
   if (sy.err) return ['err', 'Erro na sincronização', sy.err];
+  if (c && c.skew != null && Math.abs(c.skew) > 120000) return ['err', 'Relógio deste aparelho fora da hora', 'Relógio ' + clockLine(c.skew) + '. Com o relógio errado, a junção com o outro aparelho pode escolher a versão errada.'];
   if (remote === undefined) return ['wait', 'Conferindo com a nuvem…', 'Isso leva alguns segundos.'];
   if (remote && remote.err) return ['err', 'Não foi possível consultar a nuvem', 'Confira a internet e toque em Sincronizar agora.'];
   if (remote === null) return ['wait', 'Ainda não há dados na nuvem', 'Toque em Sincronizar agora para enviar os dados deste aparelho.'];

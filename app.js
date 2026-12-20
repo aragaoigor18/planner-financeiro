@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '43 · lógica: impressão digital, ajustes e migração';
+const APP_VERSION = '44 · lógica: faturas repetidas e relógio';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -588,6 +588,9 @@ function viewCards() {
   const pct = c.limit ? Math.min(100, Math.max(0, used / c.limit * 100)) : 0;
   const hasImp = !!state.invoices[`${c.id}:${ym}`];
   // 1) Fatura do mês: a peça principal
+  const dupOf = hasImp ? possibleDupOf(c.id, ym) : null;
+  const dupHtml = dupOf ? `<div class="alert-strip warn dup-strip" role="status">${ic('warn')}<span class="grow"><b>Possível fatura repetida.</b> A maior parte das compras desta fatura também está na fatura de ${monthYear(dupOf)}.</span></div>
+    <div class="btns btns-flush"><button class="btn outline danger-text" data-action="del-dup-inv" data-id="${c.id}" data-ym="${ym}" data-dup="${dupOf}">Excluir esta cópia</button><button class="btn ghost" data-action="inv-go" data-ym="${dupOf}">Ver ${monthLabel(dupOf)}</button></div>` : '';
   const invCard = card(`
     <div class="monthnav inv-nav">
       <button class="icon-btn" data-action="inv-prev" aria-label="Fatura anterior">${ic('left')}</button>
@@ -616,7 +619,7 @@ function viewCards() {
     <div class="cc-strip" id="ccstrip">${strip}</div>
     ${state.cards.length > 1 ? `<div class="dots-nav">${state.cards.map((_, i) => `<i class="${i === ui.cardIdx ? 'on' : ''}"></i>`).join('')}</div>` : ''}
     <div class="cols"><div>
-      ${invCard}
+      ${dupHtml}${invCard}
       <div class="quick">
         <button data-action="new" data-kind="expense" data-card="${c.id}"><span class="sq">${ic('cart')}</span>Nova compra</button>
         <button data-action="import-card" data-id="${c.id}"><span class="sq">${ic('upload')}</span>Importar fatura</button>
@@ -939,6 +942,12 @@ document.addEventListener('click', e => {
       ui.cardYm = ds.to; save(); render(); toast('Fatura movida para ' + monthLabel(ds.to));
       break;
     }
+    case 'del-dup-inv': {
+      if (!confirm(`Excluir a fatura importada de ${monthYear(ds.ym)}? As mesmas compras continuam na fatura de ${monthYear(ds.dup)}.`)) break;
+      removeImportedInvoice(ds.id, ds.ym); logDedupe(`${cardName(ds.id)} ${ds.ym} = ${ds.dup} (você confirmou)`); save(); render(); toast('Cópia excluída');
+      break;
+    }
+    case 'inv-go': ui.cardYm = ds.ym; render(); window.scrollTo(0, 0); break;
     case 'del-imp-inv': {
       if (!confirm(`Excluir a fatura importada de ${monthYear(ds.ym)}? As compras dela saem do planner (você pode importar de novo depois).`)) break;
       removeImportedInvoice(ds.id, ds.ym); save(); render(); toast('Fatura excluída');

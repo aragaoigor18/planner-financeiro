@@ -662,6 +662,8 @@ function removeImportedInvoice(cardId, ym) {
   delete state.paid[`c:${cardId}:${ym}`];
 }
 // Limpa cópias que já existem: fica a versão do mês mais recente.
+// Seção 1, item 2: sozinho, só apaga cópia IDÊNTICA (mesmas compras, mesma quantidade e mesmo total).
+// Parecida mas não idêntica (60% ou mais das compras) não some: o cartão mostra um aviso para você decidir.
 // Item 14: no MESMO cartão vale a comparação normal (fatura importada no mês errado). Entre cartões DIFERENTES
 // só é cópia se for o mesmo cartão físico cadastrado duas vezes (mesmo final, ou mesmo nome) E as compras e o
 // total forem idênticos — assim a fatura legítima de outro cartão nunca é apagada por ter compras parecidas.
@@ -686,10 +688,25 @@ function dedupeImportedInvoices() {
   for (let i = 0; i < all.length; i++) {
     const a = all[i]; if (state.paid[`c:${a.cid}:${a.ym}`] || !state.invoices[`${a.cid}:${a.ym}`]) continue;
     const la = lines(a);
-    const dup = all.slice(i + 1).some(b => state.invoices[`${b.cid}:${b.ym}`] && (b.cid === a.cid ? sameInvoice(la, lines(b)) : sameCardTwice(a.cid, b.cid) && identicalInvoice(a, b, la, lines(b))));
-    if (dup) { removeImportedInvoice(a.cid, a.ym); removed++; }
+    const dup = all.slice(i + 1).find(b => state.invoices[`${b.cid}:${b.ym}`] && (b.cid === a.cid || sameCardTwice(a.cid, b.cid)) && identicalInvoice(a, b, la, lines(b)));
+    if (dup) { removeImportedInvoice(a.cid, a.ym); logDedupe(`${cardName(a.cid)} ${a.ym} = ${cardName(dup.cid)} ${dup.ym} (automático, cópia idêntica)`); removed++; }
   }
   return removed;
+}
+const cardName = id => (state.cards.find(c => c.id === id) || {}).name || 'cartão';
+// Registro local (só deste aparelho) das faturas repetidas removidas, para o Diagnóstico
+const DEDUPE_LOG = 'planner.dedupelog';
+function logDedupe(msg) {
+  let l = []; try { l = JSON.parse(localStorage.getItem(DEDUPE_LOG)) || []; } catch {}
+  l.push(new Date().toISOString() + ' · ' + msg); while (l.length > 10) l.shift();
+  localStorage.setItem(DEDUPE_LOG, JSON.stringify(l));
+}
+// Fatura importada não paga cujas compras (60% ou mais) também estão numa fatura mais recente do mesmo cartão
+function possibleDupOf(cid, ym) {
+  if (!state.invoices[`${cid}:${ym}`] || state.paid[`c:${cid}:${ym}`]) return null;
+  const lines = y => state.cardTx.filter(t => t.cardId === cid && t.ym === y), la = lines(ym);
+  return Object.keys(state.invoices).map(k => k.split(':')).filter(([c, y]) => c === cid && y > ym).map(([, y]) => y).sort()
+    .find(y => sameInvoice(la, lines(y))) || null;
 }
 function applyInvoiceImport(card, res) {
   const ym = ymOf(res.due), today = todayStr();
