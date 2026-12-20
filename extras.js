@@ -160,10 +160,11 @@ function viewRides() {
   const who = by('who'), app = by('app'), rc = rideCard();
   const split = (label, v) => `<div class="type-row"><span class="grow"><span class="row"><span class="grow">${label}</span><b>${money(v || 0)}</b></span><span class="meter"><i style="width:${tot > 0 && v > 0 ? Math.max(3, Math.min(100, v / tot * 100)) : 0}%"></i></span></span></div>`;
   const groups = {}; for (const r of list) (groups[r.date] ||= []).push(r);
-  const pending = list.filter(r => !r.who).length;
+  // corridas sem dono de todos os meses (não só do mês aberto); a faixa abre uma fila, uma por vez
+  const pendAll = pendingRides(), pending = pendAll.length, pendOther = pendAll.filter(r => ymOf(r.date) !== ym).length;
   return `${pageTitle('Corridas Uber e 99', 'menu')}
   <div class="wrap rides-page"><div class="cols"><div>
-    ${pending ? `<button class="alert-strip warn" data-action="ride-open" data-id="${list.find(r => !r.who).id}" data-src="${list.find(r => !r.who).src}">${ic('people')}<span class="grow"><b>${pending} corrida${pending > 1 ? 's' : ''} sem dono</b> · toque para dizer de quem foi</span>${ic('right', 'chev')}</button>` : ''}
+    ${pending ? `<button class="alert-strip warn" data-action="ride-queue">${ic('people')}<span class="grow"><b>${pending} corrida${pending > 1 ? 's' : ''} sem dono</b>${pendOther ? ` (${pendOther === pending ? 'em outros meses' : pendOther + ' em outros meses'})` : ''} · toque para dizer de quem foi, uma por vez</span>${ic('right', 'chev')}</button>` : ''}
     ${card(`<div class="monthnav month-pill"><button class="icon-btn" data-action="ride-prev" aria-label="Mês anterior">${ic('left')}</button><h2>${monthYear(ym)}</h2><button class="icon-btn" data-action="ride-next" aria-label="Próximo mês">${ic('right')}</button></div>
       <div class="sum-lbl">${list.length} corrida${list.length === 1 ? '' : 's'} no mês</div><div class="sum-value">${money(tot)}</div>
       ${split(esc(whoLabel('eu')), who.eu)}${split(esc(ridePartner()), who.esposa)}${who[''] ? split('Sem dono definido', who['']) : ''}
@@ -202,11 +203,21 @@ function formRide(r = {}) {
     <div class="btns">${r.id ? `<button type="button" class="btn danger" data-action="ride-del" data-id="${r.id}">Excluir</button>` : ''}<button class="btn primary">Salvar</button></div>
   </form>`);
 }
-function sheetRideWho(t) {
+// Corridas sem dono de todos os meses, da mais recente para a mais antiga
+const pendingRides = () => ridesOf(null).filter(r => !r.who);
+// Abre a próxima corrida sem dono (fila): as da fatura pedem só "de quem foi"; as lançadas abrem o formulário
+function openNextPendingRide() {
+  const r = pendingRides()[0];
+  if (!r) { closeSheet(); render(); toast('Todas as corridas têm dono'); return; }
+  if (r.src === 'imp') sheetRideWho(r, true); else formRide(r);
+}
+function sheetRideWho(t, queue = false) {
+  const left = queue ? pendingRides().length - 1 : 0, q = queue ? ' data-q="1"' : '';
   openSheet(`${sheetHead(`${t.app === '99' ? '99' : 'Uber'} · ${money(t.amount)}`)}
-    <p class="sheet-hint">${dayLabel(t.date)} · veio na fatura importada (${esc(t.name)})</p>
+    <p class="sheet-hint">${dayLabel(t.date)} de ${toDate(t.date).getFullYear()} · veio na fatura importada (${esc(t.name)})</p>
     <div class="field-lbl">De quem foi esta corrida?</div>
-    <div class="tiles"><button class="tile" data-action="ride-who" data-id="${t.id}" data-v="eu">${ic('user')}<span>${esc(whoLabel('eu'))}</span></button><button class="tile" data-action="ride-who" data-id="${t.id}" data-v="esposa">${ic('heart')}<span>${esc(ridePartner())}</span></button></div>`);
+    <div class="tiles"><button class="tile" data-action="ride-who" data-id="${t.id}" data-v="eu"${q}>${ic('user')}<span>${esc(whoLabel('eu'))}</span></button><button class="tile" data-action="ride-who" data-id="${t.id}" data-v="esposa"${q}>${ic('heart')}<span>${esc(ridePartner())}</span></button></div>
+    ${queue ? `<p class="note">${left > 0 ? `Depois desta, ${left === 1 ? 'falta 1 corrida sem dono' : `faltam ${left} corridas sem dono`}: a próxima abre sozinha. Feche para parar.` : 'Esta é a última corrida sem dono.'}</p>` : ''}`);
 }
 function sheetRideCfg() {
   const rc = rideCard();
@@ -299,6 +310,7 @@ document.addEventListener('click', e => {
     'ride-cfg': sheetRideCfg,
     'ride-help': sheetRideHelp,
     'ride-copy': () => { navigator.clipboard && navigator.clipboard.writeText(ds.url).then(() => toast('Endereço copiado'), () => toast('Não deu para copiar')); },
+    'ride-queue': openNextPendingRide,
     'ride-open': () => {
       const r = ridesOf(null).find(x => x.id === ds.id);
       if (!r) return;
@@ -308,7 +320,9 @@ document.addEventListener('click', e => {
       (state.rideWho ||= {})[ds.id] = ds.v;
       const r = ridesOf(null).find(x => x.id === ds.id); // corrida lançada à mão que casou com esta: acompanha
       if (r && r.man) { const en = state.entries.find(x => x.id === r.man); if (en && en.ride) en.ride.who = ds.v; }
-      save(); closeSheet(); render();
+      save();
+      if (ds.q) { render(); openNextPendingRide(); return; }
+      closeSheet(); render();
     },
     'ride-del': () => { if (confirm('Excluir esta corrida?')) { forgetEntry(ds.id); save(); closeSheet(); render(); } },
   };

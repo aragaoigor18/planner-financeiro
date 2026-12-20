@@ -299,23 +299,24 @@ async function dataPrint() { // "impressão digital" dos dados: igual nos dois a
 }
 function diagRows(c, remote, print) {
   const dt = iso => iso ? `${ago(iso)} (${new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'medium' })})` : '—';
+  // cada linha: [rótulo, valor, grupo]; o grupo decide em que cartão ela aparece (não a posição)
   const rows = [
-    ['Versão do app', APP_VERSION + ' · formato ' + APP_BUILD],
-    ['Este aparelho', `${c.device || deviceName()} · ${DEVICE_ID}`],
-    ['Login', c.via === 'google' ? 'Google' : c.via === 'email' ? 'E-mail' : 'E-mail (conta antiga)'],
-    ['Conta (código)', (c.uid || '').slice(0, 6)],
-    ['Rev neste aparelho', String(c.rev || 0)],
-    ['Rev na nuvem', remote === undefined ? 'consultando…' : remote === null ? 'sem dados na nuvem' : remote.err ? 'erro: ' + remote.err : `${remote.rev}${remote.device ? ' · enviado pelo ' + remote.device : ''}${remote.at ? ' ' + ago(remote.at) : ''}${remote.app ? '' : ' · formato antigo (v23)'}`],
-    ['Alterações pendentes', isDirty(c) ? `Sim (${curSeq() - (c.sentSeq || 0)})` : 'Não'],
-    ['Último sucesso', dt(c.lastOk)],
-    ['Último erro', c.lastErr ? `${c.lastErr} · ${dt(c.lastErrAt)}` : 'nenhum'],
-    ['Impressão digital dos dados', print || '…'],
-    ['Lançamentos', String(state.entries.length)],
-    ['Contas fixas', String(state.recurring.length)],
-    ['Movimentos de conta', String(state.tx.length)],
-    ['Compras de cartão importadas', String(state.cardTx.length)],
-    ...(hasAccounts() ? state.accounts.map(a => ['Saldo · ' + a.name, money(accBal(a))]) : [['Saldo', money(profBal())]]),
-    ['Saldo total', money(totalBalance())],
+    ['Versão do app', APP_VERSION + ' · formato ' + APP_BUILD, 'dev'],
+    ['Este aparelho', `${c.device || deviceName()} · ${DEVICE_ID}`, 'dev'],
+    ['Login', c.via === 'google' ? 'Google' : c.via === 'email' ? 'E-mail' : 'E-mail (conta antiga)', 'dev'],
+    ['Conta (código)', (c.uid || '').slice(0, 6), 'dev'],
+    ['Rev neste aparelho', String(c.rev || 0), 'sync'],
+    ['Rev na nuvem', remote === undefined ? 'consultando…' : remote === null ? 'sem dados na nuvem' : remote.err ? 'erro: ' + remote.err : `${remote.rev}${remote.device ? ' · enviado pelo ' + remote.device : ''}${remote.at ? ' ' + ago(remote.at) : ''}${remote.app ? '' : ' · formato antigo (v23)'}`, 'sync'],
+    ['Alterações pendentes', isDirty(c) ? `Sim (${curSeq() - (c.sentSeq || 0)})` : 'Não', 'sync'],
+    ['Último sucesso', dt(c.lastOk), 'sync'],
+    ['Último erro', c.lastErr ? `${c.lastErr} · ${dt(c.lastErrAt)}` : 'nenhum', 'sync'],
+    ['Impressão digital dos dados', print || '…', 'sync'],
+    ['Lançamentos', String(state.entries.length), 'data'],
+    ['Contas fixas', String(state.recurring.length), 'data'],
+    ['Movimentos de conta', String(state.tx.length), 'data'],
+    ['Compras de cartão importadas', String(state.cardTx.length), 'data'],
+    ...(hasAccounts() ? state.accounts.map(a => ['Saldo · ' + a.name, money(accBal(a)), 'bal']) : [['Saldo', money(profBal()), 'bal']]),
+    ['Saldo total', money(totalBalance()), 'bal'],
   ];
   return rows;
 }
@@ -332,9 +333,9 @@ function diagVerdict(c, remote) {
 function paintDiag(c, remote, print) {
   const box = $('#diag-box'); if (!box) return;
   const rows = diagRows(c, remote, print), v = diagVerdict(c, remote);
-  const grp = (title, list) => `<div class="section-title">${title}</div><div class="card diag-card">${list.map(([k, val]) => `<div class="diag-row"><span class="k">${esc(k)}</span><span class="v">${esc(val)}</span></div>`).join('')}</div>`;
+  const grp = (title, key) => { const list = rows.filter(r => r[2] === key); return list.length ? `<div class="section-title">${title}</div><div class="card diag-card">${list.map(([k, val]) => `<div class="diag-row"><span class="k">${esc(k)}</span><span class="v">${esc(val)}</span></div>`).join('')}</div>` : ''; };
   box.innerHTML = `<div class="diag-verdict ${v[0]}"><span class="sync-ic ${v[0]}">${ic('cloud')}</span><span class="grow"><span class="t">${esc(v[1])}</span><span class="s">${esc(v[2])}</span></span></div>
-    ${grp('Sincronização', rows.slice(4, 10))}${grp('Este aparelho', rows.slice(0, 4))}${grp('Dados guardados', rows.slice(10, 14))}${grp('Saldos', rows.slice(14))}`;
+    ${grp('Sincronização', 'sync')}${grp('Este aparelho', 'dev')}${grp('Dados guardados', 'data')}${grp('Saldos', 'bal')}`;
   box.dataset.txt = rows.map(([k, val]) => `${k}: ${val}`).join('\n');
 }
 async function sheetDiag() {
@@ -345,6 +346,10 @@ async function sheetDiag() {
     <p class="note">Abra esta tela no Mac e no iPhone: com <b>Rev</b>, <b>Impressão digital</b> e <b>saldos</b> iguais, os dois aparelhos estão com exatamente os mesmos dados.</p>
     <div class="btns"><button class="btn outline" data-action="sync-copy">Copiar</button><button class="btn primary" data-action="sync-now">Sincronizar agora</button></div>`);
   paintDiag(c, undefined, null);
+  return refreshDiag(c);
+}
+// Reconsulta e repinta só o conteúdo (a folha continua aberta, na mesma posição de rolagem)
+async function refreshDiag(c) {
   const print = await dataPrint(); paintDiag(syncCfg() || c, undefined, print);
   let remote; try { remote = await pullRemote(c, Infinity); } catch (e) { remote = { err: e.message }; }
   paintDiag(syncCfg() || c, remote, print);
@@ -357,7 +362,11 @@ document.addEventListener('click', e => {
   e.stopImmediatePropagation();
   const act = a.dataset.action;
   if (act === 'sync-setup' || act === 'sync-relogin') { if (act === 'sync-relogin') { const c = syncCfg(); if (c) { c.uid = null; saveSyncCfg(c); } } showLogin(() => { render(); }); }
-  else if (act === 'sync-now') { if ($('#diag-box')) syncNow('manual').then(() => $('#diag-box') && sheetDiag()); else syncNow('manual'); }
+  else if (act === 'sync-now') {
+    if (!$('#diag-box')) { syncNow('manual'); return; }
+    a.disabled = true;
+    syncNow('manual').then(() => { const c = syncCfg(); if ($('#diag-box') && c && c.uid) return refreshDiag(c); }).finally(() => { a.disabled = false; });
+  }
   else if (act === 'sync-diag') sheetDiag();
   else if (act === 'sync-copy') { const t = ($('#diag-box') || {}).dataset?.txt || ''; navigator.clipboard && navigator.clipboard.writeText(t).then(() => toast('Diagnóstico copiado'), () => toast('Não deu para copiar')); }
   else if (act === 'sync-off' && confirm('Desligar a sincronização neste aparelho? Os dados continuam aqui e na nuvem.')) { saveSyncCfg(null); render(); toast('Sincronização desligada'); }
