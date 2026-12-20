@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '45 · relatório do mês';
+const APP_VERSION = '46 · aviso de vencimento';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -384,6 +384,46 @@ function pageTitle(t, back) {
   return `<div class="wrap page-title">${back ? `<button class="icon-btn" data-tab="${back}" aria-label="Voltar">${ic('left')}</button>` : `<button class="avatar-btn" data-tab="profile" aria-label="Perfil">${avatarHtml()}</button>`}<h1>${t}</h1><button class="icon-btn" data-action="toggle-hide" aria-label="Mostrar/ocultar valores">${ic(state.hidden ? 'eyeoff' : 'eye')}</button></div>`;
 }
 
+// ---------- Aviso de vencimento (faixa no Início) ----------
+// Vencidas não pagas (mês anterior e atual, como no "A seguir") + contas que vencem hoje ou amanhã.
+// Depois de tocada ou fechada, só volta no dia seguinte ou se entrar conta nova no aviso.
+// O "já vi" fica só neste aparelho (localStorage), fora dos dados sincronizados.
+const DUE_SEEN = 'planner.dueseen';
+function dueItems(t) {
+  const ym = ymOf(t), n = toDate(t); n.setDate(n.getDate() + 1);
+  const tm = `${n.getFullYear()}-${pad(n.getMonth() + 1)}-${pad(n.getDate())}`;
+  const late = [...eventsOf(ymAdd(ym, -1)), ...eventsOf(ym)].filter(e => !e.paid && e.kind === 'expense' && e.date < t);
+  const soon = [...eventsOf(ym), ...(ymOf(tm) !== ym ? eventsOf(ymOf(tm)) : [])].filter(e => !e.paid && e.kind === 'expense' && (e.date === t || e.date === tm));
+  return { late, today: soon.filter(e => e.date === t), tomorrow: soon.filter(e => e.date === tm) };
+}
+function dueSeen(t, keys) {
+  try { const s = JSON.parse(localStorage.getItem(DUE_SEEN)); return s && s.day === t && keys.every(k => s.keys.includes(k)); } catch { return false; }
+}
+function markDueSeen() {
+  const t = todayStr(), d = dueItems(t), keys = [...d.late, ...d.today, ...d.tomorrow].map(e => e.key);
+  localStorage.setItem(DUE_SEEN, JSON.stringify({ day: t, keys }));
+}
+function dueStripHtml(t) {
+  const d = dueItems(t), all = [...d.late, ...d.today, ...d.tomorrow];
+  if (!all.length || dueSeen(t, all.map(e => e.key))) return '';
+  const tot = l => round2(l.reduce((s, e) => s + e.amount, 0));
+  const val = l => state.hidden ? '' : ` · ${money(tot(l))}`; // com o olho ligado, sem valores
+  let msg;
+  if (d.late.length) {
+    msg = d.late.length === 1 ? `<b>1 conta vencida:</b> ${esc(d.late[0].name)}${val(d.late)}` : `<b>${d.late.length} contas vencidas</b>${val(d.late)}`;
+    const nx = d.today.length + d.tomorrow.length;
+    if (nx) msg += ` · mais ${nx} até amanhã`;
+  } else {
+    const [when, l] = d.today.length ? ['Hoje', d.today] : ['Amanhã', d.tomorrow];
+    msg = l.length === 1 ? `<b>${when} vence</b> ${esc(l[0].name)}${val(l)}` : `<b>${when} vencem ${l.length} contas</b>${val(l)}`;
+    if (d.today.length && d.tomorrow.length) msg += ` · mais ${d.tomorrow.length} amanhã`;
+  }
+  // Pagamentos no mês da conta mais antiga do aviso
+  const goYm = ymOf(all.map(e => e.date).sort()[0]);
+  return `<div class="due-strip alert-strip ${d.late.length ? '' : 'warn'}" role="status">
+    <button class="due-go" data-action="due-go" data-ym="${goYm}">${ic(d.late.length ? 'warn' : 'bell')}<span class="grow">${msg}</span>${ic('right', 'chev')}</button>
+    <button class="icon-btn due-x" data-action="due-x" aria-label="Fechar aviso até amanhã">${ic('close')}</button></div>`;
+}
 function viewHome() {
   const t = todayStr(), ym = ymOf(t), name = state.profile.name || 'você';
   const proj = projectionMap(ym), endBal = proj[mkDate(ym, dim(ym))] ?? totalBalance(), bal = totalBalance();
@@ -456,6 +496,7 @@ function viewHome() {
     <span id="sync-ind"></span>
   </div></header>
   <div class="hero"><div class="wrap">
+    ${dueStripHtml(t)}
     <div class="cols">
       <div>
         ${balance}
@@ -918,6 +959,8 @@ document.addEventListener('click', e => {
     case 'ext-prev': ui.extYm = ymAdd(ui.extYm, -1); render(); break;
     case 'ext-next': ui.extYm = ymAdd(ui.extYm, 1); render(); break;
     case 'edit-name': sheetName(); break;
+    case 'due-go': markDueSeen(); ui.tab = 'pay'; ui.payYm = ds.ym; render(); window.scrollTo(0, 0); break;
+    case 'due-x': markDueSeen(); render(); break;
     case 'go-pay': ui.tab = 'pay'; ui.payYm = ymOf(todayStr()); render(); break;
     case 'go-cards': ui.tab = 'cards'; render(); break;
     case 'cal-prev': ui.calYm = ymAdd(ui.calYm, -1); render(); break;

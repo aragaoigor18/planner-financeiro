@@ -326,6 +326,11 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 
 .hero { background: linear-gradient(180deg, var(--c-brand) 0 64px, transparent 64px); }
 .hero .card:first-child { margin-top: 0; }
+/* Aviso de vencimento: faixa no topo do Início (abaixo do cabeçalho), com fechar de 44px */
+.due-strip { padding: 0; gap: 0; }
+.due-strip .due-go { display: flex; align-items: center; gap: var(--sp-2); flex: 1; min-width: 0; min-height: var(--touch); padding: var(--sp-2) 0 var(--sp-2) var(--sp-3); text-align: left; color: inherit; font: inherit; }
+.due-strip .due-go .grow { flex: 1; min-width: 0; }
+.due-strip .due-x { flex: none; color: inherit; }
 
 /* ---------- Início (v27): saldo como peça principal ---------- */
 .bal-card { padding: var(--sp-5) var(--sp-5) var(--sp-4); }
