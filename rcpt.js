@@ -9,6 +9,7 @@ P.clip = '<rect x="7" y="4" width="10" height="4" rx="1"/><path d="M8 6H6a1 1 0 
 MENU_ITEMS.splice(MENU_ITEMS.findIndex(m => m[0] === 'report') + 1, 0, ['rcpt', 'Comprovantes', 'receipt', 'comprovante atalho pix boleto imagem recibo']);
 VIA.transferencia = 'Transferência';
 const RC = { meta: [], ready: false };
+const rcLive = () => RC.meta.filter(x => !x.del && !x.dupOf); // del: exclusão aguardando envio; dupOf: mesma imagem já veio de outro aparelho
 const RC_VIA = { pix: 'Pix', boleto: 'Boleto', debito: 'Débito', credito: 'Crédito', transferencia: 'Transferência' };
 
 // ---------- Armazenamento local ----------
@@ -24,7 +25,7 @@ async function rcTx(store, mode, fn) {
   return new Promise((ok, no) => { const t = db.transaction(store, mode), s = t.objectStore(store), res = fn(s); t.oncomplete = () => ok(res && res.result); t.onerror = () => no(t.error); });
 }
 async function rcLoad() { try { RC.meta = (await rcTx('meta', 'readonly', s => s.getAll())) || []; } catch (e) { console.warn('comprovantes', e && e.name); RC.meta = []; } RC.ready = true; }
-async function rcPut(m, blob) { await rcTx('meta', 'readwrite', s => s.put(m)); if (blob) await rcTx('img', 'readwrite', s => s.put(blob, m.id)); const i = RC.meta.findIndex(x => x.id === m.id); i >= 0 ? RC.meta[i] = m : RC.meta.push(m); }
+async function rcPut(m, blob, keepT) { if (!keepT) m.t = Date.now(); await rcTx('meta', 'readwrite', s => s.put(m)); if (blob) await rcTx('img', 'readwrite', s => s.put(blob, m.id)); const i = RC.meta.findIndex(x => x.id === m.id); i >= 0 ? RC.meta[i] = m : RC.meta.push(m); }
 async function rcDel(id) { await rcTx('meta', 'readwrite', s => s.delete(id)); await rcTx('img', 'readwrite', s => s.delete(id)); RC.meta = RC.meta.filter(x => x.id !== id); }
 const rcImg = id => rcTx('img', 'readonly', s => s.get(id));
 rcLoad();
@@ -67,27 +68,31 @@ async function shrink(im, max, q) {
 }
 const blobToData = b => new Promise(ok => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(b); });
 async function sha256(buf) { const h = await crypto.subtle.digest('SHA-256', buf); return [...new Uint8Array(h)].map(x => x.toString(16).padStart(2, '0')).join(''); }
-async function makeDraft(bytes, text) {
+async function makeDraft(bytes, text, file) {
   const hash = await sha256(bytes), im = await loadImg(new Blob([bytes]));
-  const img = await shrink(im, 1400, 0.72), thumb = await blobToData(await shrink(im, 160, 0.6));
+  let img; // cópia comprimida adaptativa: legível e até ~350 KB
+  for (const [mx, q] of [[1400, 0.72], [1200, 0.65], [1000, 0.6], [900, 0.5], [800, 0.45]]) { img = await shrink(im, mx, q); if (img.size <= 350000) break; }
+  const thumb = await blobToData(await shrink(im, 160, 0.6)), ch = await sha256(await img.arrayBuffer());
   const p = parseReceipt(text);
-  return { id: uid(), at: Date.now(), hash, thumb, text: String(text || '').slice(0, 4000), ...p, unsure: ['amount', 'date', 'name', 'via', 'bank', 'ext'].filter(k => !p[k]), img };
+  return { id: uid(), at: Date.now(), hash, ch, thumb, text: String(text || '').slice(0, 4000), ...p, ...(file ? { file } : {}), unsure: ['amount', 'date', 'name', 'via', 'bank', 'ext'].filter(k => !p[k]), img };
 }
 function fromShortcut(s) {
   s = String(s || '');
   if (!/^\s*PLANNER-COMPROVANTE/.test(s)) throw new Error('formato');
   const [head, b64] = s.split('---IMAGEM---');
-  const text = head.replace(/^\s*PLANNER-COMPROVANTE[^\n]*\n?/, '');
+  let text = head.replace(/^\s*PLANNER-COMPROVANTE[^\n]*\n?/, ''), file = '';
+  const fm = text.match(/^\s*ARQUIVO:\s*([^\n]+)\n?/); // v2: nome do original salvo no iCloud Drive
+  if (fm) { file = fm[1].trim().slice(0, 200); text = text.slice(fm[0].length); }
   const bin = atob(String(b64 || '').replace(/[^A-Za-z0-9+/=]/g, ''));
   if (!bin.length) throw new Error('sem imagem');
   const bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return { bytes, text };
+  return { bytes, text, file };
 }
 
 // ---------- Duplicidade ----------
 // Bloqueia: mesmo id ou mesma imagem já guardada como comprovante. Mesmo id num pagamento/extrato: só vincula.
 function rcDupBlock(d) {
-  return RC.meta.find(x => x.id !== d.id && ((d.ext && x.ext === d.ext) || (d.hash && x.hash === d.hash))) || null;
+  return rcLive().find(x => x.id !== d.id && ((d.ext && x.ext === d.ext) || (d.hash && x.hash === d.hash))) || null;
 }
 function rcExisting(ext) { // lançamento já registrado/importado com o mesmo id
   if (!ext) return null;
@@ -98,7 +103,7 @@ function rcExisting(ext) { // lançamento já registrado/importado com o mesmo i
   const t = state.tx.find(t => t.ext === ext);
   return t ? { kind: 'tx', id: t.id } : null;
 }
-const rcLikely = d => RC.meta.filter(x => x.id !== d.id && d.amount && Math.abs((x.amount || 0) - d.amount) < 0.01 && x.date && d.date && Math.abs(toDate(x.date) - toDate(d.date)) <= 864e5);
+const rcLikely = d => rcLive().filter(x => x.id !== d.id && d.amount && Math.abs((x.amount || 0) - d.amount) < 0.01 && x.date && d.date && Math.abs(toDate(x.date) - toDate(d.date)) <= 864e5);
 
 // ---------- Sugestões de vínculo ----------
 function rcTargets(d, q) {
@@ -121,7 +126,7 @@ function rcTargets(d, q) {
 function viewRcpt() {
   const ym = ui.rcYm ||= ymOf(todayStr()), f = ui.rcF || 'all';
   const nav = card(`<div class="monthnav month-pill"><button class="icon-btn" data-action="rc-ym" data-ym="${ymAdd(ym, -1)}" aria-label="Mês anterior">${ic('left')}</button><h2>${monthYear(ym)}</h2><button class="icon-btn" data-action="rc-ym" data-ym="${ymAdd(ym, 1)}" aria-label="Próximo mês">${ic('right')}</button></div>`);
-  const pend = RC.meta.filter(x => !x.link).length;
+  const pend = rcLive().filter(x => !x.link).length;
   return `${pageTitle('Comprovantes', 'menu')}
   <div class="wrap rcpt-page">
     ${nav}
@@ -131,13 +136,13 @@ function viewRcpt() {
     <div class="seg mt-2">${[['all', 'Todos'], ['linked', 'Vinculados'], ['pending', 'Pendentes']].map(([k, v]) => `<button data-action="rc-f" data-f="${k}" class="${f === k ? 'on' : ''}">${v}</button>`).join('')}</div>
     <div id="rc-list">${rcListHtml()}</div>
     <button class="link-row mt-3" data-action="rc-help"><span class="lr-ic">${ic('sparkle')}</span><span class="grow">Como configurar o Atalho no iPhone</span>${ic('right', 'chev')}</button>
-    <p class="note">Imagens e dados dos comprovantes ficam só neste aparelho, por enquanto. Apagar um comprovante não apaga o lançamento.</p>
+    <div id="rc-cloud">${rcCloudLine()}</div>
   </div>`;
 }
 function rcListHtml() {
   if (!RC.ready) return '<p class="small mt-3">Carregando…</p>';
   const ym = ui.rcYm, f = ui.rcF || 'all', q = norm(ui.rcQ || '');
-  const list = RC.meta.filter(x => (f === 'pending' ? !x.link : f === 'linked' ? !!x.link : true))
+  const list = rcLive().filter(x => (f === 'pending' ? !x.link : f === 'linked' ? !!x.link : true))
     .filter(x => f === 'pending' || ymOf(x.date || ymOf(todayStr()) + '-01') === ym)
     .filter(x => !q || norm(`${x.name || ''} ${x.ext || ''} ${fmtInput(x.amount || 0)} ${BANKS[x.bank] ? BANKS[x.bank].name : ''}`).includes(q))
     .sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.at - a.at);
@@ -190,7 +195,7 @@ function rcTargetsHtml(d, q, ex) {
     ${opt('pending', 'Deixar pendente', 'Guarda o comprovante sem vincular e sem mexer no saldo', null)}`;
 }
 async function rcShowImg(d, sel) {
-  const blob = d.img || await rcImg(d.id).catch(() => null), el = $(sel);
+  const blob = d.img || await rcImgAny(d), el = $(sel);
   if (blob && el) { const u = URL.createObjectURL(blob); el.onload = () => URL.revokeObjectURL(u); el.src = u; }
 }
 // Aplica o vínculo escolhido. Pagamento/lançamento já registrado ou extrato: só vincula (não desconta de novo).
@@ -230,31 +235,42 @@ function sheetRcpt(id) {
       <div class="kv"><span class="grow">Forma</span><b>${RC_VIA[x.via] || 'não informada'}</b></div>
       <div class="kv"><span class="grow">Banco</span><b>${esc(accName(x.acc) || (BANKS[x.bank] || {}).name || 'não identificado')}</b></div>
       ${x.ext ? `<div class="kv"><span class="grow">Identificador</span><b class="rc-id">${esc(x.ext)}</b></div>` : ''}
+      <div class="kv"><span class="grow">Original no iCloud</span><b class="rc-id">${x.file ? esc(x.file) : 'não informado'}</b></div>
+      <div class="kv"><span class="grow">Cópia no Planner</span><b>${rcCloudTxt(x)}</b></div>
       <div class="sep"></div>
       ${x.link && x.link.kind === 'ev' && findEv(x.link.id) ? linkRow('check', rcLinkTxt(x), '', 'rc-go', `data-key="${esc(x.link.id)}"`) : `<p class="small">${rcLinkTxt(x)}</p>`}`)}
     <div class="btns">${x.link ? '' : `<button class="btn primary" data-action="rc-link" data-id="${x.id}">Vincular agora</button>`}<button class="btn outline" data-action="rc-export" data-id="${x.id}">${ic('download')} Exportar imagem</button></div>
-    <button class="btn ghost danger-text block" data-action="rc-del" data-id="${x.id}">Apagar comprovante</button>
-    <p class="note text-center">Apagar o comprovante não apaga o lançamento nem muda saldos.</p>`);
+    <button class="btn ghost danger-text block" data-action="rc-del" data-id="${x.id}">Apagar anexo do Planner</button>
+    ${x.file ? `<button class="btn ghost block" data-action="rc-orig" data-id="${x.id}">Apagar o original no iCloud…</button>` : ''}
+    <p class="note text-center">Apagar o anexo não apaga o pagamento, não muda saldos e não apaga o original no iCloud.</p>`);
   if (!state.hidden) rcShowImg(x, '#rc-img');
 }
 // Na conta paga: atalho para o comprovante (só neste aparelho)
-function rcptRowFor(key) { const x = RC.meta.find(r => r.link && r.link.kind === 'ev' && r.link.id === key); return x ? linkRow('receipt', 'Ver comprovante', '', 'rc-open', `data-id="${x.id}"`) : ''; }
+function rcptRowFor(key) { const x = rcLive().find(r => r.link && r.link.kind === 'ev' && r.link.id === key); return x ? linkRow('receipt', 'Ver comprovante', '', 'rc-open', `data-id="${x.id}"`) : ''; }
 function sheetRcHelp() {
   openSheet(`${sheetHead('Atalho “Planner” no iPhone')}
-    <p class="sheet-hint">O Atalho lê o comprovante no próprio iPhone (sem enviar a nenhum serviço) e copia o resultado. Monte uma vez no app Atalhos:</p>
+    <p class="sheet-hint">O Atalho guarda o <b>original</b> no iCloud Drive e copia o texto e uma imagem para você colar aqui. A leitura do texto é feita no próprio iPhone. Monte uma vez no app Atalhos (ou atualize o que já existe):</p>
     <ol class="note steps">
       <li>Novo atalho, nome <b>Planner</b>. Em Detalhes, ligue <b>Mostrar na Planilha de Compartilhamento</b> e aceite <b>Imagens</b> e <b>PDFs</b>.</li>
-      <li><b>Converter Imagem</b> (Entrada do Atalho) para JPEG, qualidade média. Se vier PDF, use antes <b>Criar Imagem da Página do PDF</b>.</li>
-      <li><b>Redimensionar Imagem</b>: largura 1200.</li>
-      <li><b>Extrair Texto da Imagem</b> (Imagem Redimensionada).</li>
-      <li><b>Codificar com Base64</b> (Imagem Redimensionada).</li>
-      <li><b>Texto</b>: na 1ª linha <code>PLANNER-COMPROVANTE v1</code>, depois a variável Texto Extraído, uma linha <code>---IMAGEM---</code> e a variável Texto Codificado.</li>
-      <li><b>Copiar para a Área de Transferência</b> e <b>Mostrar Notificação</b>: “Abra o Planner › Comprovantes › Colar do Atalho”.</li>
+      <li>Se vier PDF: <b>Criar Imagem da Página do PDF</b> (página 1). Chame o resultado de <b>Imagem</b>; se for imagem, use a própria Entrada.</li>
+      <li><b>Extrair Texto da Imagem</b> (Imagem).</li>
+      <li><b>Corresponder Texto</b> <code>R\$\s?[\d.]+,\d{2}</code> no Texto Extraído → <b>Obter Item da Lista</b> (primeiro) = <b>Valor</b>.</li>
+      <li><b>Corresponder Texto</b> <code>(?:Para|Destino|Favorecido|Recebedor)\s*:?\s*([^\n]+)</code> → <b>Obter Grupo no Índice</b> 1 = <b>Destinatário</b> (se vier vazio, use “sem-nome”).</li>
+      <li><b>Corresponder Texto</b> <code>E[0-9A-Za-z]{31}</code> → <b>Substituir Texto</b> <code>^.*(.{6})$</code> por <code>-$1</code> = <b>ID curto</b> (pode ficar vazio).</li>
+      <li><b>Formatar Data</b> (Data Atual) <code>yyyy-MM</code> = <b>Mês</b> e <code>yyyy-MM-dd</code> = <b>Dia</b>.</li>
+      <li><b>Texto</b>: <code>Dia-Valor-Destinatário ID curto</code> (sem barras) = <b>Nome</b>.</li>
+      <li><b>Salvar Arquivo</b>: a <b>Entrada do Atalho</b> (original integral, sem reduzir) em iCloud Drive, caminho <code>Planner/Comprovantes/Mês/Nome</code>; desligue “Perguntar Onde Salvar” e “Substituir se o arquivo existir”.</li>
+      <li><b>Redimensionar Imagem</b> (Imagem) largura 1200 → <b>Converter Imagem</b> em JPEG, qualidade média → <b>Codificar com Base64</b>.</li>
+      <li><b>Texto</b>, nesta ordem: <code>PLANNER-COMPROVANTE v2</code>, na linha seguinte <code>ARQUIVO: Planner/Comprovantes/Mês/Nome</code>, depois o Texto Extraído, uma linha <code>---IMAGEM---</code> e o Texto Codificado.</li>
+      <li><b>Copiar para a Área de Transferência</b> com <b>Somente Local</b> ligado e <b>Expirar</b> em 5 minutos. Por fim, <b>Mostrar Notificação</b>: “Abra o Planner › Comprovantes › Colar do Atalho”.</li>
     </ol>
-    <p class="note">Uso: no app do banco, Compartilhar › Planner. Depois abra o Planner pelo ícone, vá em Comprovantes e toque em Colar do Atalho. Nada é confirmado sozinho; a área de transferência é limpa depois de ler.</p>`);
+    <p class="note">Uso: no app do banco, Compartilhar › Planner. Abra o Planner pelo ícone, vá em Comprovantes e toque em <b>Colar do Atalho</b>. Nada é confirmado sozinho; a área de transferência fica só neste iPhone, expira em poucos minutos e é limpa depois de ler.</p>
+    ${card(`<div class="card-head">${ic('warn')}<span class="grow strong">Importante sobre o iCloud</span></div>
+      <p class="note note-flush">O iCloud Drive <b>não substitui um backup independente</b> (apagar lá apaga em todos os aparelhos) e <b>não tem a criptografia do Planner</b>: o arquivo fica com a proteção comum do iCloud. O nome do arquivo traz <b>data, valor e destinatário</b>, ou seja, revela dado financeiro a quem acessar seu iCloud ou o app Arquivos.</p>
+      <p class="note">No Planner fica uma cópia comprimida, <b>cifrada com a sua senha de sincronização</b>, visível no iPhone e no Mac. Apagar o anexo no Planner não apaga o pagamento nem o original no iCloud.</p>`)}`);
 }
-async function rcFromBytes(bytes, text) {
-  try { const d = await makeDraft(bytes, text); sheetRcptConfirm(d); }
+async function rcFromBytes(bytes, text, file) {
+  try { const d = await makeDraft(bytes, text, file); sheetRcptConfirm(d); }
   catch (e) { toast('Não consegui ler a imagem. Tente de novo ou escolha a imagem.'); }
 }
 function sheetRcPasteBox() {
@@ -264,7 +280,7 @@ function sheetRcPasteBox() {
     <div class="btns"><button class="btn primary block" data-action="rc-paste-read">Ler comprovante</button></div>`);
 }
 function rcParsePasted(s) {
-  try { const { bytes, text } = fromShortcut(s); rcFromBytes(bytes, text); try { navigator.clipboard && navigator.clipboard.writeText(''); } catch { /* limpar é opcional */ } }
+  try { const { bytes, text, file } = fromShortcut(s); rcFromBytes(bytes, text, file); try { navigator.clipboard && navigator.clipboard.writeText(''); } catch { /* limpar é opcional */ } }
   catch (e) { toast(e.message === 'formato' ? 'O que foi colado não veio do Atalho Planner.' : 'O Atalho não mandou a imagem.'); }
 }
 
@@ -275,6 +291,8 @@ document.addEventListener('click', async e => {
   if (a === 'rc-ym') { ui.rcYm = ds.ym; render(); }
   else if (a === 'rc-f') { ui.rcF = ds.f; ui.tab = 'rcpt'; render(); }
   else if (a === 'rc-help') sheetRcHelp();
+  else if (a === 'rc-orig') { const x = RC.meta.find(r => r.id === ds.id); if (x) openSheet(`${sheetHead('Apagar o original')}<p class="sheet-hint">O Planner não apaga arquivos do iCloud. Se quiser apagar o original, faça à mão, separado do Planner:</p><ol class="note steps"><li>Abra o app <b>Arquivos</b> › iCloud Drive.</li><li>Entre em <b>${esc(x.file.split('/').slice(0, -1).join(' › '))}</b>.</li><li>Toque e segure <b>${esc(x.file.split('/').pop())}</b> › Apagar.</li></ol><p class="note">Apagar no iCloud apaga em todos os aparelhos e não pode ser desfeito depois de 30 dias. O anexo e o pagamento no Planner continuam.</p>`); }
+  else if (a === 'rc-sync') rcSyncNow(true);
   else if (a === 'rc-open') sheetRcpt(ds.id);
   else if (a === 'rc-go') { const ev = findEv(ds.key); if (ev) sheetEvent(ev); }
   else if (a === 'rc-zoom') { const src = ($('#rc-img') || {}).src; if (src) openSheet(`${sheetHead('Comprovante')}<img class="rc-full" src="${src}" alt="Comprovante ampliado">`); }
@@ -286,14 +304,14 @@ document.addEventListener('click', async e => {
   else if (a === 'rc-paste-read') rcParsePasted(($('#rc-paste-box') || {}).value);
   else if (a === 'rc-link') { const x = RC.meta.find(r => r.id === ds.id); if (x) sheetRcptConfirm({ ...x, edit: true }); }
   else if (a === 'rc-export') {
-    const blob = await rcImg(ds.id).catch(() => null), x = RC.meta.find(r => r.id === ds.id); if (!blob) return toast('Imagem não encontrada neste aparelho');
+    const x = RC.meta.find(r => r.id === ds.id), blob = x && await rcImgAny(x); if (!blob) return toast('Imagem indisponível agora (sem internet?)');
     const u = URL.createObjectURL(blob), l = document.createElement('a'); l.href = u; l.download = `comprovante-${(x && x.date) || 'sem-data'}.jpg`; document.body.appendChild(l); l.click(); l.remove(); setTimeout(() => URL.revokeObjectURL(u), 4000);
   }
   else if (a === 'rc-del') {
-    if (!confirm('Apagar este comprovante deste aparelho? O lançamento continua e o saldo não muda.')) return;
+    if (!confirm('Apagar este anexo do Planner (neste e nos outros aparelhos)? O pagamento continua, o saldo não muda e o original no iCloud não é apagado.')) return;
     const x = RC.meta.find(r => r.id === ds.id);
     if (x && x.ext) { for (const v of Object.values(state.paidAdj || {})) if (v && v.rid === x.ext) delete v.rid; for (const en of state.entries) if (en.rid === x.ext) delete en.rid; save(); }
-    await rcDel(ds.id); closeSheet(); render(); toast('Comprovante apagado');
+    await rcRemove(ds.id); closeSheet(); render(); toast('Comprovante apagado');
   }
 });
 document.addEventListener('input', e => {
@@ -327,3 +345,125 @@ document.addEventListener('submit', async e => {
   ui.rcDraft = null; save(); closeSheet(); ui.rcYm = ymOf(d.date); render();
   toast(!link ? 'Comprovante guardado como pendente' : fd.target.startsWith('tx:') || (ex && fd.target === `${ex.kind}:${ex.id}`) ? 'Comprovante vinculado (sem descontar de novo)' : 'Comprovante confirmado');
 });
+
+// ================= Cópia sincronizada dos comprovantes (v50) =================
+// Firestore users/{uid}/rcpt/{id} = { m: metadados cifrados, t } e users/{uid}/rcptc/{id}_{i} = { d: pedaço da
+// imagem cifrada }. Mesma chave e mesma cifra (AES-GCM) da sincronização; nada sai sem cifrar. O id do documento é
+// o id do comprovante: reenvio/migração regrava o mesmo documento (não duplica). Envio atômico (um commit).
+// Tudo isolado: erro aqui nunca para login, abertura do app nem a sincronização financeira.
+const RCS = { busy: false, err: '', at: 0, again: false };
+const rcCfg = () => { try { const c = syncCfg(); return c && c.uid && c.encKey && !c.expired ? c : null; } catch { return null; } };
+const rcDocs = c => `projects/${c.projectId}/databases/(default)/documents/users/${c.uid}/`;
+const blobB64 = async b => { const u = new Uint8Array(await b.arrayBuffer()); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(s); };
+const b64Blob = s => { const bin = atob(s), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new Blob([u], { type: 'image/jpeg' }); };
+const rcPending = () => RC.meta.filter(m => !m.dupOf && (m.del || m.sv !== m.t || !m.isv));
+function rcCloudTxt(x) { return !rcCfg() ? 'só neste aparelho (sem conta)' : x.isv && x.sv === x.t ? 'sincronizada e cifrada' : 'aguardando envio'; }
+function rcCloudLine() {
+  if (!rcCfg()) return `<p class="note">Sem conta conectada: os comprovantes ficam só neste aparelho. Apagar um anexo não apaga o pagamento.</p>`;
+  const p = rcPending().length;
+  return `<p class="note">${p ? `${p} comprovante${p > 1 ? 's' : ''} aguardando envio${RCS.err ? ` (${esc(rcErrTxt(RCS.err))})` : ''}. ` : 'Cópias cifradas em dia no iPhone e no Mac. '}${p || RCS.err ? '<button class="more" data-action="rc-sync">Tentar agora</button>' : ''}</p>`;
+}
+async function rcCommit(c, writes) {
+  const r = await fetch(`https://firestore.googleapis.com/v1/projects/${encodeURIComponent(c.projectId)}/databases/(default)/documents:commit`, {
+    method: 'POST', headers: { Authorization: 'Bearer ' + await fbToken(c), 'Content-Type': 'application/json' }, body: JSON.stringify({ writes }) });
+  if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(fsErr(j)); }
+}
+async function rcFsGet(c, path) { const d = await fsGet(c, path); return d && d.fields; }
+// Envia um comprovante (imagem só se ainda não subiu) e confere lendo de volta antes de marcar como sincronizado
+async function rcUpload(c, m) {
+  const base = rcDocs(c), writes = [], { img, ...meta } = m;
+  if (m.del) { // exclusão pedida pelo usuário: marca na nuvem e apaga os pedaços da imagem
+    const em = await encryptState({ id: m.id, del: true, t: m.t }, c.encKey);
+    for (let i = 0; i < (m.n || 8); i++) writes.push({ delete: base + `rcptc/${m.id}_${i}` });
+    writes.push({ update: { name: base + 'rcpt/' + m.id, fields: { m: sv(em), t: iv(m.t) } } });
+    await rcCommit(c, writes);
+    await rcTx('meta', 'readwrite', s => s.delete(m.id)); RC.meta = RC.meta.filter(x => x.id !== m.id);
+    return;
+  }
+  let n = m.n || 0;
+  if (!m.isv) {
+    const blob = await rcImg(m.id); if (!blob) throw new Error('imagem local ausente');
+    const enc = await encryptState({ img: await blobB64(blob) }, c.encKey);
+    n = Math.ceil(enc.length / CHUNK); if (n > 8) throw new Error('imagem grande demais');
+    for (let i = 0; i < n; i++) writes.push({ update: { name: base + `rcptc/${m.id}_${i}`, fields: { d: sv(enc.slice(i * CHUNK, (i + 1) * CHUNK)) } } });
+  }
+  const { isv, sv: _sv, ...pub } = meta;
+  const em = await encryptState({ ...pub, n }, c.encKey);
+  writes.push({ update: { name: base + 'rcpt/' + m.id, fields: { m: sv(em), t: iv(m.t) } } });
+  await rcCommit(c, writes);
+  // validação: lê de volta, decifra e confere a imagem pelo hash antes de dar como sincronizada
+  const back = await rcFsGet(c, 'rcpt/' + m.id);
+  const bm = back && await decryptState(back.m.stringValue, c.encKey);
+  if (!bm || bm.id !== m.id || bm.t !== m.t) throw new Error('conferência falhou');
+  if (!m.isv) { const b = await rcFetchImg(c, m.id, n); if (!b || (m.ch && await sha256(await b.arrayBuffer()) !== m.ch)) throw new Error('conferência da imagem falhou'); }
+  Object.assign(m, { n, isv: true, sv: m.t });
+  await rcTx('meta', 'readwrite', s => s.put(m));
+}
+async function rcFetchImg(c, id, n) {
+  let enc = '';
+  for (let i = 0; i < n; i++) { const d = await rcFsGet(c, `rcptc/${id}_${i}`); if (!d) return null; enc += d.d.stringValue; }
+  const o = await decryptState(enc, c.encKey);
+  return o && o.img ? b64Blob(o.img) : null;
+}
+// Imagem: local se houver; senão baixa a cópia cifrada (outro aparelho) e guarda aqui
+async function rcImgAny(x) {
+  const local = await rcImg(x.id).catch(() => null); if (local) return local;
+  const c = rcCfg(); if (!c || !x.isv || !x.n || !navigator.onLine) return null;
+  try { const b = await rcFetchImg(c, x.id, x.n); if (b) await rcTx('img', 'readwrite', s => s.put(b, x.id)); return b; } catch { return null; }
+}
+async function rcList(c) {
+  const out = []; let tok = '';
+  do {
+    const u = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(c.projectId)}/databases/(default)/documents/users/${c.uid}/rcpt?pageSize=300${tok ? '&pageToken=' + encodeURIComponent(tok) : ''}`;
+    const r = await fetch(u, { headers: { Authorization: 'Bearer ' + await fbToken(c) } });
+    const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(fsErr(j));
+    out.push(...(j.documents || [])); tok = j.nextPageToken || '';
+  } while (tok);
+  return out;
+}
+// Baixa o que mudou em outro aparelho (mais novo vence, por comprovante)
+async function rcPull(c) {
+  let changed = false;
+  for (const d of await rcList(c)) {
+    const id = d.name.split('/').pop(), t = +d.fields.t.integerValue, loc = RC.meta.find(x => x.id === id);
+    if (loc && (loc.t || 0) >= t) continue;
+    const m = await decryptState(d.fields.m.stringValue, c.encKey);
+    if (m.del) { if (loc) { await rcDel(id); changed = true; } continue; } // apagado no outro aparelho
+    const same = rcLive().find(x => x.id !== id && x.hash && x.hash === m.hash); // mesma imagem colada nos dois aparelhos
+    if (same && !same.isv) { same.dupOf = id; await rcTx('meta', 'readwrite', s => s.put(same)); }
+    await rcPut({ ...m, isv: true, sv: t, t }, null, true); changed = true;
+  }
+  return changed;
+}
+async function rcSyncNow(manual) {
+  const c = rcCfg(); if (!c || !RC.ready) return;
+  if (!navigator.onLine) { RCS.err = 'sem internet'; return rcPaintCloud(); }
+  if (RCS.busy) { RCS.again = true; return; }
+  RCS.busy = true; RCS.err = '';
+  try {
+    for (const m of RC.meta) if (!m.t) { m.t = m.at || Date.now(); await rcTx('meta', 'readwrite', s => s.put(m)); } // migração dos comprovantes da v49
+    const changed = await rcPull(c);
+    for (const m of rcPending()) { try { await rcUpload(c, m); } catch (e) { RCS.err = e.message; } } // um com problema não trava os outros
+    RCS.at = Date.now();
+    if (changed && ui.tab === 'rcpt') render();
+  } catch (e) { RCS.err = e.message || 'erro'; }
+  finally { RCS.busy = false; rcPaintCloud(); if (RCS.again) { RCS.again = false; setTimeout(rcSyncNow, 1500); } }
+  if (manual) toast(RCS.err ? 'Anexos: ' + rcErrTxt(RCS.err) : 'Anexos em dia');
+}
+const rcErrTxt = m => /Sem permissão/.test(m || '') ? 'nuvem dos anexos indisponível no momento' : m; // não confundir com a sync financeira
+function rcPaintCloud() { const el = $('#rc-cloud'); if (el) el.innerHTML = rcCloudLine(); }
+// Apagar anexo: some aqui na hora; nos outros aparelhos, pela marca de exclusão enviada (sem apagar pagamento nem o original)
+async function rcRemove(id) {
+  const x = RC.meta.find(r => r.id === id); if (!x) return;
+  if (!x.isv || !rcCfg()) return rcDel(id);
+  await rcTx('img', 'readwrite', s => s.delete(id));
+  const tomb = { id, del: true, n: x.n, t: Date.now() };
+  await rcTx('meta', 'readwrite', s => s.put(tomb)); RC.meta = RC.meta.map(r => r.id === id ? tomb : r);
+  rcSyncSoon();
+}
+function rcSyncSoon() { clearTimeout(RCS.timer); RCS.timer = setTimeout(() => rcSyncNow().catch(() => {}), 2000); }
+const rcPut0 = rcPut;
+rcPut = async (m, blob, keepT) => { await rcPut0(m, blob, keepT); if (!keepT) rcSyncSoon(); };
+window.addEventListener('online', rcSyncSoon);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Date.now() - RCS.at > 60000) rcSyncSoon(); });
+setTimeout(() => rcSyncNow().catch(() => {}), 6000); // depois da abertura e da sincronização financeira

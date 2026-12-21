@@ -6,6 +6,7 @@
       ".firebaserc",
       "firestore.rules",
       "firestore.rules.anterior",
+      "firestore.rules.v24",
       ".git",
       ".git/**",
       "**/.git/**",

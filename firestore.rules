@@ -1,4 +1,5 @@
-// Regras do Firestore do projeto planner-sync-f5219 (v24).
+// Regras do Firestore do projeto planner-sync-f5219 (v24 + comprovantes v50).
+// Cópia das regras anteriores (só v24, sem comprovantes): firestore.rules.v24.
 // Para publicar: Firebase Console → Firestore → Regras → colar este arquivo → Publicar.
 //
 // Cada conta só lê e grava a PRÓPRIA pasta users/{uid}/sync/*. Os dados já chegam criptografados (AES-GCM)
@@ -8,6 +9,9 @@
 //  - partes p0..p15: exatamente rev e data; data é texto de no máximo 600.000 caracteres.
 //  - part0..: formato da v23, só leitura (para a v24 conseguir ler a nuvem antiga na primeira vez).
 //  - nada pode ser apagado.
+//  - comprovantes (v50): rcpt/{id} = { m (metadados cifrados), t } e rcptc/{id}_{n} = { d (pedaço da imagem cifrada) }.
+//    Só a própria conta lê e grava; formato e tamanho conferidos; só os pedaços da imagem podem ser apagados
+//    (o anexo apagado vira uma marca de exclusão em rcpt). As regras de sync/* acima não mudaram.
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -32,6 +36,24 @@ service cloud.firestore {
         && request.resource.data.keys().hasAll(['rev', 'data'])
         && request.resource.data.rev is int && request.resource.data.rev > 0
         && request.resource.data.data is string && request.resource.data.data.size() <= 600000;
+    }
+
+    match /users/{uid}/rcpt/{rid} {
+      allow get, list: if own(uid);
+      allow create, update: if own(uid) && rid.matches('[a-z0-9]{6,24}')
+        && request.resource.data.keys().hasOnly(['m', 't'])
+        && request.resource.data.keys().hasAll(['m', 't'])
+        && request.resource.data.m is string && request.resource.data.m.size() <= 200000
+        && request.resource.data.t is int && request.resource.data.t > 0;
+    }
+
+    match /users/{uid}/rcptc/{cid} {
+      allow get: if own(uid);
+      allow create, update: if own(uid) && cid.matches('[a-z0-9]{6,24}_[0-9]')
+        && request.resource.data.keys().hasOnly(['d'])
+        && request.resource.data.keys().hasAll(['d'])
+        && request.resource.data.d is string && request.resource.data.d.size() <= 600000;
+      allow delete: if own(uid);
     }
   }
 }
