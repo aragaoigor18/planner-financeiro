@@ -284,9 +284,10 @@ function addRide(r) {
   const old = state.entries.find(x => x.id === en.id);
   if (old) { // corrida já paga: refaz o ajuste de saldo com o valor novo
     const key = 'e:' + old.id, ev = x => ({ key, kind: 'expense', amount: x.amount, accountId: x.accountId, date: x.date }), was = !!state.paid[key];
+    const po = was ? payOpts(key) : null;
     if (was) setPaid(ev(old), false);
     Object.assign(old, en);
-    if (was && !old.cardId) setPaid(ev(old), true);
+    if (was && !old.cardId) setPaid(ev(old), true, po);
   } else {
     state.entries.push(en);
     if (!en.cardId && en.date <= todayStr()) setPaid({ key: 'e:' + en.id, kind: 'expense', amount: en.amount, accountId: null, date: en.date }, true);
@@ -433,3 +434,357 @@ document.addEventListener('click', e => {
   else if (act === 'rep-copy') { const t = reportText(ui.repYm); navigator.clipboard ? navigator.clipboard.writeText(t).then(() => toast(state.hidden ? 'Resumo copiado (com os valores ocultos)' : 'Resumo copiado'), () => toast('Não deu para copiar')) : toast('Não deu para copiar'); }
   else if (act === 'rep-print') window.print();
 }, true);
+
+// ================= Pagamento com forma, banco e data (v47) =================
+// Campos novos são opcionais dentro do registro de pagamento (paidAdj): via, pd, card, ent; registros antigos
+// continuam válidos e aparecem como "forma e banco não informados".
+const VIA = { pix: 'Pix', boleto: 'Boleto', debito: 'Débito', credito: 'Crédito' };
+const cardBankGuess = c => { const n = norm(c.name || ''); return /ita[uú]/.test(n) ? 'itau' : /santander|\bsant\b/.test(n) ? 'santander' : /mercado|\bmp\b/.test(n) ? 'mercadopago' : ''; };
+function cardsForAcc(accId) {
+  const a = state.accounts.find(x => x.id === accId), mine = a ? state.cards.filter(c => cardBankGuess(c) === a.bank) : [];
+  return mine.length ? mine : state.cards; // sem como saber o banco pelo nome: mostra todos
+}
+function payInfo(key) {
+  const a = (state.paidAdj || {})[key];
+  if (!a || !a.via) return 'Forma e banco não informados · informar';
+  const where = a.via === 'credito' ? ((state.cards.find(c => c.id === (a.card || a.lcard)) || {}).name || 'cartão') : accName(a.lacc || a.acc) || 'banco não informado';
+  return `${VIA[a.via]} · ${esc(where)}${a.pd ? ' · ' + shortDate(a.pd) : ''}`;
+}
+// O efeito do pagamento já está dentro de um saldo informado/extrato? Então editar só registra a informação.
+function payAbsorbed(key) {
+  const a = (state.paidAdj || {})[key];
+  if (!a || a.lab || a.recon) return true;
+  if (a.pending || a.ent) return false;
+  if (!a.amt) return true;
+  if (!hasAccounts()) return !adjActive(a, state.profile.baseAt);
+  const acc = state.accounts.find(c => c.id === a.acc) || state.accounts[0];
+  return !adjActive(a, acc.baseAt);
+}
+function changePay(ev, o) {
+  const A = state.paidAdj ||= {}, a = A[ev.key];
+  if (payAbsorbed(ev.key)) { // só registra forma/banco/data, sem mexer em saldo nem fatura
+    const lab = { via: o.via, lacc: o.via === 'credito' ? null : o.acc || null, lcard: o.via === 'credito' ? o.card : null, pd: o.pd };
+    if (a) Object.assign(a, lab); else A[ev.key] = { amt: 0, acc: null, at: Date.now(), lab: 'noadj', ...lab };
+    return;
+  }
+  applyPaid(ev, false); applyPaid(ev, true, o); // desfaz uma vez e refaz com a forma nova
+}
+// Prévia: roda a mudança numa cópia e compara saldos e faturas (nada é gravado)
+function payPreview(ev, o, edit) {
+  const accs = hasAccounts() ? state.accounts : null;
+  const snap = () => ({ b: accs ? accs.map(a => accBal(a)) : [profBal()], f: state.cards.map(c => { const ym = invoiceYmFor(c, o.pd || todayStr()); return [c, ym, invoice(c, ym).total]; }) });
+  const before = snap(), orig = { p: state.paid, a: state.paidAdj, e: state.entries };
+  state.paid = { ...orig.p }; state.paidAdj = JSON.parse(JSON.stringify(orig.a || {})); state.entries = orig.e.map(x => ({ ...x }));
+  let after;
+  try { if (edit) changePay(ev, o); else applyPaid(ev, true, o); after = snap(); } finally { state.paid = orig.p; state.paidAdj = orig.a; state.entries = orig.e; }
+  const lines = [];
+  before.b.forEach((v, i) => { if (Math.abs(v - after.b[i]) >= 0.005) lines.push(`${accs ? esc(accs[i].name) : 'Saldo'}: ${money(v)} → <b>${money(after.b[i])}</b>`); });
+  before.f.forEach(([c, ym, v], i) => { if (Math.abs(v - after.f[i][2]) >= 0.005) lines.push(`Fatura ${esc(c.name)} (${monthLabel(ym)}): ${money(v)} → <b>${money(after.f[i][2])}</b>`); });
+  const note = edit && payAbsorbed(ev.key) ? 'Este pagamento já está no saldo informado ou no extrato: a mudança só registra a forma e o banco, sem mexer em saldos ou faturas.'
+    : o.via === 'credito' ? 'No crédito o saldo não muda agora: o valor entra na fatura e sai do saldo uma vez, quando a fatura for paga.'
+    : (o.pd || ev.date) > todayStr() ? `O valor sai do saldo em ${shortDate(o.pd || ev.date)}.` : '';
+  return `${lines.length ? `<div class="pay-prev">${lines.map(l => `<div class="small">${l}</div>`).join('')}</div>` : '<p class="small">Nenhum saldo nem fatura muda.</p>'}${note ? `<p class="note">${note}</p>` : ''}`;
+}
+function sheetPay(ev, edit = false) {
+  const cur = edit ? ((state.paidAdj || {})[ev.key] || {}) : {};
+  const t = todayStr(), pd = cur.pd || (ev.date && ev.date > t ? ev.date : t);
+  const acc = cur.lacc || cur.acc || ev.accountId || '', via = cur.via || '';
+  const vias = Object.entries(VIA).filter(([k]) => k !== 'credito' || (ev.type !== 'card' && state.cards.length));
+  openSheet(`${sheetHead(edit ? 'Forma de pagamento' : 'Marcar como pago')}
+  <form data-form="pay" id="pay-form"><input type="hidden" name="key" value="${esc(ev.key)}"><input type="hidden" name="edit" value="${edit ? 1 : ''}">
+    <p class="sheet-hint"><b>${esc(ev.name)}</b> · ${money(ev.amount)}</p>
+    ${field('Forma de pagamento', `<select name="via" required><option value="">Escolha</option>${vias.map(([k, v]) => `<option value="${k}" ${k === via ? 'selected' : ''}>${v}</option>`).join('')}</select>`)}
+    ${hasAccounts() ? field('Banco', `<select name="acc" required>${acc ? '' : '<option value="">Escolha</option>'}${state.accounts.map(a => `<option value="${a.id}" ${a.id === acc ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>`) : ''}
+    <div id="pay-card" ${via === 'credito' ? '' : 'hidden'}>${field('Cartão', `<select name="card"></select>`)}</div>
+    ${field('Data do pagamento', `<input type="date" name="pd" value="${pd}" required>`)}
+    <div id="pay-prev" class="mt-2"></div>
+    <div class="btns"><button class="btn primary block">${edit ? 'Salvar' : 'Confirmar pagamento'}</button></div>
+  </form>`);
+  fillPayCards(cur.card || cur.lcard); paintPayPrev();
+}
+function payFormOpts(f) {
+  const d = Object.fromEntries(new FormData(f));
+  return { d, o: { via: d.via, acc: d.acc || null, pd: d.pd || todayStr(), card: d.via === 'credito' ? d.card || null : null } };
+}
+function fillPayCards(sel) {
+  const f = $('#pay-form'); if (!f) return;
+  const s = f.querySelector('[name=card]'), keep = sel || s.value, list = cardsForAcc(f.querySelector('[name=acc]')?.value);
+  s.innerHTML = list.map(c => `<option value="${c.id}" ${c.id === keep ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+}
+function paintPayPrev() {
+  const f = $('#pay-form'), box = $('#pay-prev'); if (!f || !box) return;
+  const { d, o } = payFormOpts(f), ev = findEv(d.key);
+  $('#pay-card').hidden = o.via !== 'credito';
+  box.innerHTML = ev && o.via ? payPreview(ev, o, !!d.edit) : '';
+}
+document.addEventListener('change', e => {
+  if (e.target.closest('#pay-form')) { if (e.target.name === 'acc') fillPayCards(); paintPayPrev(); }
+  if (e.target.closest('#wd-form')) paintWdPrev();
+});
+document.addEventListener('input', e => { if (e.target.closest('#wd-form')) paintWdPrev(); });
+
+// ================= Mercado Pago: conta de trabalho e retiradas de salário (v47) =================
+// Retirada = transferência real MP → Itaú/Santander que o Igor fez no app do banco; o planner só registra.
+// Um registro por retirada no paidAdj: "w:<id>" (sai do MP, com o valor retirado e a divisão) e
+// "w:<id>:<conta>" (entra em cada destino). Soma zero no total: não é receita nem despesa.
+const mpAccs = () => state.accounts.filter(a => a.bank === 'mercadopago');
+function withdrawals() {
+  const A = state.paidAdj || {};
+  return Object.entries(A).filter(([k, x]) => /^w:[^:]+$/.test(k) && x && x.wd).map(([k, x]) => ({ id: k.slice(2), from: x.acc, date: x.wd.date, total: x.wd.total, to: x.wd.to, amount: -x.amt }))
+    .sort((a, b) => b.date.localeCompare(a.date));
+}
+function delWithdrawal(id) { const A = state.paidAdj || {}; for (const k of Object.keys(A)) if (k === 'w:' + id || k.startsWith('w:' + id + ':')) delete A[k]; }
+function putWithdrawal(id, from, date, total, to) {
+  delWithdrawal(id); // editar = desfaz a retirada inteira e grava de novo
+  const A = state.paidAdj ||= {}, when = date > todayStr() ? { on: date, pending: true } : { at: Date.now() };
+  const sum = round2(Object.values(to).reduce((s, v) => s + v, 0));
+  A['w:' + id] = { amt: -sum, acc: from, ...when, wd: { date, total, to } };
+  for (const [acc, v] of Object.entries(to)) A[`w:${id}:${acc}`] = { amt: v, acc, ...when, of: id };
+}
+function mpMonth(ym) {
+  const ids = new Set(mpAccs().map(a => a.id)), A = state.paidAdj || {};
+  let work = 0, out = 0;
+  for (const t of state.tx) if (ids.has(t.accountId) && ymOf(t.date) === ym && t.amount > 0 && !t.own) work += t.amount; // extrato: entradas, sem transferências entre suas contas
+  for (const e of eventsOf(ym)) if (e.kind === 'income' && e.paid && ids.has(e.accountId) && !state.tx.some(t => t.matched === e.key) && !workDupTx(e)) work += e.amount; // receitas recebidas nessa conta (não conciliadas; com provável par no extrato, conta só o extrato)
+  const wds = withdrawals().filter(w => ids.has(w.from) && ymOf(w.date) === ym), pool = [...wds];
+  out = wds.reduce((s, w) => s + w.amount, 0);
+  for (const t of state.tx) if (ids.has(t.accountId) && ymOf(t.date) === ym && t.amount < 0 && t.own) { // transferência só vista no extrato
+    const i = pool.findIndex(w => Math.abs(w.amount + t.amount) < 0.01 && Math.abs(toDate(w.date) - toDate(t.date)) <= 3 * 864e5);
+    if (i >= 0) pool.splice(i, 1); else out -= t.amount;
+  }
+  return { work: round2(work), out: round2(out), wds };
+}
+function mpCardHtml() {
+  const mps = mpAccs(); if (!mps.length) return '';
+  const ym = ymOf(todayStr()), m = mpMonth(ym);
+  return card(`<div class="card-head">${bankDot('mercadopago')}<span class="grow strong">Mercado Pago · trabalho</span></div>
+    ${mps.map(a => `<div class="kv"><span class="grow">Saldo${mps.length > 1 ? ' · ' + esc(a.name) : ''}</span><b>${a.noBase ? `<button class="more" data-action="edit-acc" data-id="${a.id}">Saldo não informado · informar</button>` : money(accBal(a))}</b></div>`).join('')}
+    ${workDups().length ? `<button class="alert-strip warn mt-2" data-action="wk-dups">${ic('warn')}<span class="grow"><b>${workDups().length} entrada${workDups().length > 1 ? 's' : ''}</b> pode${workDups().length > 1 ? 'm' : ''} estar também no extrato · revisar</span>${ic('right', 'chev')}</button>` : ''}
+    ${linkRow('', `Entradas de trabalho em ${monthLabel(ym)}`, money(m.work), 'wk-list')}
+    ${linkRow('', `Retirado em ${monthLabel(ym)}`, money(m.out), 'wd-list')}
+    <div class="btns"><button class="btn primary" data-action="wk-new">+ Entrada</button><button class="btn outline" data-action="wd-new">Registrar retirada</button></div>`);
+}
+function sheetWdList() {
+  const ws = withdrawals().slice(0, 24);
+  const dest = w => Object.entries(w.to || {}).map(([a, v]) => `${esc(accName(a) || 'conta')} ${money(v)}`).join(' · ');
+  openSheet(`${sheetHead('Retiradas de salário')}
+    <p class="sheet-hint">Transferências do Mercado Pago para suas contas pessoais. Não contam como receita nem despesa: o total das suas contas não muda.</p>
+    ${ws.length ? ws.map(w => `<button class="item" data-action="wd-edit" data-id="${w.id}"><div class="ic">${ic('repeat')}</div>
+      <div class="grow"><div class="t">${shortDate(w.date)} · ${money(w.amount)}</div><div class="s">${dest(w)}${w.total > w.amount + 0.005 ? ` · ${money(round2(w.total - w.amount))} ficou no Mercado Pago` : ''}</div></div>${ic('right', 'chev')}</button>`).join('')
+      : emptyState('repeat', 'Nenhuma retirada registrada', 'Quando transferir do Mercado Pago para o Itaú ou o Santander, registre aqui.', '<button class="btn primary" data-action="wd-new">Registrar retirada</button>')}`);
+}
+function sheetWd(id) {
+  const w = id && withdrawals().find(x => x.id === id), mps = mpAccs(), dests = state.accounts.filter(a => a.bank !== 'mercadopago');
+  if (!mps.length) return toast('Cadastre a conta Mercado Pago primeiro');
+  if (!dests.length) return toast('Cadastre a conta Itaú ou Santander primeiro');
+  openSheet(`${sheetHead(w ? 'Editar retirada' : 'Retirada de salário')}
+  <form data-form="wd" id="wd-form"><input type="hidden" name="id" value="${w ? w.id : ''}">
+    <p class="sheet-hint">Registre a transferência que você fez no app do banco. Pode dividir entre as contas; o que não for distribuído fica no Mercado Pago.</p>
+    ${mps.length > 1 ? field('Sai de', `<select name="from">${mps.map(a => `<option value="${a.id}" ${w && w.from === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>`) : `<input type="hidden" name="from" value="${mps[0].id}">`}
+    <div class="fields2">
+      ${field('Valor da retirada', `<input name="total" inputmode="decimal" placeholder="0,00" value="${w ? fmtInput(w.total) : ''}" required>`, 'money')}
+      ${field('Data', `<input name="date" type="date" value="${w ? w.date : todayStr()}" required>`)}
+    </div>
+    ${dests.map(a => field(`Para ${esc(a.name)}`, `<input name="to_${a.id}" inputmode="decimal" placeholder="0,00" value="${w && w.to[a.id] ? fmtInput(w.to[a.id]) : ''}">`, 'money')).join('')}
+    <div id="wd-prev" class="mt-2"></div>
+    <div class="btns">${w ? `<button type="button" class="btn danger" data-action="wd-del" data-id="${w.id}">Desfazer retirada</button>` : ''}<button class="btn primary">${w ? 'Salvar' : 'Registrar'}</button></div>
+  </form>`);
+  paintWdPrev();
+}
+function wdRead(f) {
+  const d = Object.fromEntries(new FormData(f)), to = {};
+  for (const [k, v] of Object.entries(d)) if (k.startsWith('to_') && parseMoney(v) > 0) to[k.slice(3)] = parseMoney(v);
+  const total = parseMoney(d.total), sum = round2(Object.values(to).reduce((s, v) => s + v, 0));
+  const err = !(total > 0) ? 'Informe o valor da retirada.' : !sum ? 'Informe quanto foi para cada conta.' : sum > total + 0.005 ? `A divisão (${money(sum)}) passa do valor retirado (${money(total)}).` : '';
+  return { d, to, total, sum, err };
+}
+function paintWdPrev() {
+  const f = $('#wd-form'), box = $('#wd-prev'); if (!f || !box) return;
+  const r = wdRead(f);
+  if (r.err) { box.innerHTML = r.sum || r.total ? `<p class="small neg">${r.err}</p>` : ''; return; }
+  const orig = state.paidAdj, accs = state.accounts, before = accs.map(a => accBal(a));
+  state.paidAdj = JSON.parse(JSON.stringify(orig || {}));
+  let after; try { putWithdrawal(r.d.id || '_prev', r.d.from, todayStr(), r.total, r.to); after = accs.map(a => accBal(a)); } finally { state.paidAdj = orig; }
+  const lines = accs.map((a, i) => Math.abs(before[i] - after[i]) >= 0.005 ? `<div class="small">${esc(a.name)}: ${a.noBase ? 'não informado' : `${money(before[i])} → <b>${money(after[i])}</b>`}</div>` : '').join('');
+  box.innerHTML = `<div class="pay-prev">${lines}<div class="small">Total das suas contas: ${money(round2(before.reduce((s, v) => s + v, 0)))} (não muda)</div></div>
+    ${r.total - r.sum >= 0.005 ? `<p class="note">${money(round2(r.total - r.sum))} não distribuído fica no Mercado Pago.</p>` : ''}`;
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-action]'); if (!b) return;
+  const a = b.dataset.action;
+  if (a === 'pay-edit') { const ev = findEv(b.dataset.key); if (ev) sheetPay(ev, true); }
+  else if (a === 'wd-new') sheetWd();
+  else if (a === 'wd-list') sheetWdList();
+  else if (a === 'wd-edit') sheetWd(b.dataset.id);
+  else if (a === 'wd-del') { if (confirm('Desfazer esta retirada? Os saldos voltam ao que eram antes dela.')) { delWithdrawal(b.dataset.id); save(); closeSheet(); render(); toast('Retirada desfeita'); } }
+});
+document.addEventListener('submit', e => {
+  const f = e.target, type = f.dataset && f.dataset.form;
+  if (type !== 'pay' && type !== 'wd') return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  if (type === 'pay') {
+    const { d, o } = payFormOpts(f), ev = findEv(d.key); if (!ev) return;
+    if (!o.via) return toast('Escolha a forma de pagamento');
+    if (o.via === 'credito' && !state.cards.some(c => c.id === o.card)) return toast('Escolha o cartão');
+    if (d.edit) changePay(ev, o); else if (!ev.paid) applyPaid(ev, true, o);
+    save(); closeSheet(); render(); return toast(d.edit ? 'Pagamento atualizado' : o.via === 'credito' ? 'Pago no crédito ✓ (entra na fatura)' : 'Pago ✓');
+  }
+  const r = wdRead(f); if (r.err) return toast(r.err);
+  putWithdrawal(r.d.id || uid(), r.d.from, r.d.date || todayStr(), r.total, r.to);
+  save(); closeSheet(); render(); toast(r.d.id ? 'Retirada atualizada' : 'Retirada registrada');
+});
+
+// ================= Mercado Pago: entradas de trabalho (v48) =================
+// Entrada = receita (entry kind income) na conta Mercado Pago, já recebida, com work: { via, note, ext }.
+// Reaproveita o pagamento de sempre (paidAdj): soma no saldo MP e no total uma vez; desfazer devolve uma vez.
+// Vincular a um lançamento do extrato = conciliação (tx.matched + paidAdj recon, valor 0): o extrato já tem o dinheiro.
+const WK_VIA = { pix: 'Pix', transferencia: 'Transferência', cartao: 'Cartão', outros: 'Outros' };
+const near = (a, b, d) => Math.abs(toDate(a) - toDate(b)) <= d * 864e5;
+const mpIds = () => new Set(mpAccs().map(a => a.id));
+// Provável par no extrato (mesmo valor, até 3 dias), ainda não vinculado nem marcado como diferente
+function workDupTx(e) {
+  const en = e.type === 'entry' ? state.entries.find(x => x.id === e.ref) : e.kind ? e : null;
+  if (!en || !en.work || ((state.paidAdj || {})['e:' + en.id] || {}).recon) return null;
+  const ids = mpIds(), no = en.work.notDup || [];
+  return state.tx.find(t => ids.has(t.accountId) && !t.matched && t.amount > 0 && !t.own && Math.abs(t.amount - en.amount) < 0.01 && near(t.date, en.date, 3) && !no.includes(t.id)) || null;
+}
+const workDups = () => state.entries.filter(e => e.work && state.paid['e:' + e.id] && workDupTx(e)).map(e => [e, workDupTx(e)]);
+function linkTx(en, t) { // o extrato já contém esse dinheiro: a entrada deixa de mexer no saldo
+  const key = 'e:' + en.id;
+  delete (state.paidAdj || {})[key];
+  t.matched = key; state.paid[key] = true; (state.paidAdj ||= {})[key] = { amt: 0, acc: t.accountId, recon: true };
+}
+// Importação futura: id da operação igual = mesma entrada (confirmado) → vincula sozinho
+function linkWorkTx(txs) {
+  let n = 0;
+  for (const t of txs) {
+    if (!t.ext || t.matched || t.amount <= 0) continue;
+    const en = state.entries.find(e => e.work && e.work.ext && e.work.ext === t.ext);
+    if (en) { linkTx(en, t); n++; }
+  }
+  return n;
+}
+function workCandidates(d, selfId) { // coincidências prováveis para avisar antes de salvar
+  const ids = mpIds(), out = [];
+  for (const t of state.tx) if (ids.has(t.accountId) && !t.matched && t.amount > 0 && !t.own && Math.abs(t.amount - d.amount) < 0.01 && near(t.date, d.date, 3)) out.push({ kind: 'tx', id: t.id, txt: `Extrato · ${shortDate(t.date)} · ${esc(t.name)}`, amount: t.amount });
+  for (const m of new Set([ymOf(d.date), ymOf(addDaysStr(d.date, -3)), ymOf(addDaysStr(d.date, 3))]))
+    for (const e of eventsOf(m)) if (e.kind === 'income' && ids.has(e.accountId) && e.ref !== selfId && Math.abs(e.amount - d.amount) < 0.01 && near(e.date, d.date, 3) && !state.tx.some(t => t.matched === e.key))
+      out.push({ kind: 'ev', id: e.key, txt: `Receita · ${shortDate(e.date)} · ${esc(e.name)}${e.paid ? ' (recebida)' : ''}`, amount: e.amount });
+  return out;
+}
+function addDaysStr(s, n) { const d = toDate(s); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
+function extTaken(ext, selfId) {
+  if (!ext) return '';
+  if (state.entries.some(e => e.id !== selfId && e.work && e.work.ext === ext)) return 'uma entrada já registrada';
+  if (state.tx.some(t => t.ext === ext && t.matched !== 'e:' + selfId)) return 'um lançamento do extrato importado';
+  return '';
+}
+function sheetWork(id) {
+  const en = id && state.entries.find(e => e.id === id), w = (en && en.work) || {}, mps = mpAccs();
+  if (!mps.length) return toast('Cadastre a conta Mercado Pago primeiro');
+  ui.wkPending = null;
+  openSheet(`${sheetHead(en ? 'Editar entrada' : 'Entrada de trabalho')}
+  <form data-form="wk" id="wk-form"><input type="hidden" name="id" value="${en ? en.id : ''}"><input type="hidden" name="other" value="">
+    ${mps.length > 1 ? field('Conta', `<select name="acc">${mps.map(a => `<option value="${a.id}" ${en && en.accountId === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>`) : `<input type="hidden" name="acc" value="${mps[0].id}">`}
+    <div class="fields2">
+      ${field('Valor', `<input name="amount" inputmode="decimal" placeholder="0,00" value="${en ? fmtInput(en.amount) : ''}" required>`, 'money')}
+      ${field('Data', `<input name="date" type="date" value="${en ? en.date : todayStr()}" required>`)}
+    </div>
+    ${field('Cliente ou origem', `<input name="client" placeholder="Ex.: Loja Centro" value="${esc(en ? en.name : '')}" required>`)}
+    ${field('Forma de recebimento', `<select name="via">${Object.entries(WK_VIA).map(([k, v]) => `<option value="${k}" ${k === (w.via || 'pix') ? 'selected' : ''}>${v}</option>`).join('')}</select>`)}
+    ${field('Identificador (opcional)', `<input name="ext" placeholder="ID da operação no Mercado Pago" value="${esc(w.ext || '')}">`)}
+    ${field('Observação (opcional)', `<input name="note" value="${esc(w.note || '')}">`)}
+    <div id="wk-dup"></div>
+    <div class="btns">${en ? `<button type="button" class="btn danger" data-action="wk-del" data-id="${en.id}">Desfazer entrada</button>` : ''}<button class="btn primary">${en ? 'Salvar' : 'Registrar entrada'}</button></div>
+  </form>`);
+}
+function wkRead(f) {
+  const d = Object.fromEntries(new FormData(f));
+  return { id: d.id, acc: d.acc, amount: parseMoney(d.amount), date: d.date || todayStr(), name: (d.client || '').trim(), via: d.via, ext: (d.ext || '').trim(), note: (d.note || '').trim(), other: d.other };
+}
+function saveWork(d, link) {
+  const old = d.id && state.entries.find(e => e.id === d.id);
+  const work = { via: d.via, ...(d.note ? { note: d.note } : {}), ...(d.ext ? { ext: d.ext } : {}), ...(old && old.work && old.work.notDup ? { notDup: old.work.notDup } : {}) };
+  if (link && link.kind === 'ev') { // é a mesma receita já registrada: completa ela, sem criar outra
+    const ev = findEv(link.id); if (!ev) return;
+    if (ev.type === 'entry') { const tgt = state.entries.find(e => e.id === ev.ref); tgt.work = work; if (!ev.paid) setPaid(ev, true); }
+    else if (!ev.paid) setPaid(ev, true);
+    if (old) forgetWork(old.id);
+    return;
+  }
+  let en = old;
+  if (old) { // editar: desfaz o efeito uma vez e refaz com os dados novos
+    const key = 'e:' + old.id, adj = (state.paidAdj || {})[key], recon = adj && adj.recon;
+    if (!recon) setPaid({ key, kind: 'income', amount: old.amount, accountId: old.accountId, date: old.date }, false);
+    Object.assign(old, { name: d.name, amount: d.amount, date: d.date, accountId: d.acc, work });
+    if (!recon) setPaid({ key, kind: 'income', amount: old.amount, accountId: old.accountId, date: old.date }, true);
+  } else {
+    en = { id: uid(), kind: 'income', name: d.name, amount: d.amount, date: d.date, category: 'salario', accountId: d.acc, work };
+    state.entries.push(en);
+    if (link && link.kind === 'tx') { const t = state.tx.find(x => x.id === link.id); if (t) linkTx(en, t); }
+    else setPaid({ key: 'e:' + en.id, kind: 'income', amount: en.amount, accountId: en.accountId, date: en.date }, true);
+  }
+  if (d.other && en.work) { // confirmado como outro pagamento: não perguntar de novo sobre esses
+    const c = workCandidates(d, en.id).filter(x => x.kind === 'tx').map(x => x.id);
+    if (c.length) en.work.notDup = [...new Set([...(en.work.notDup || []), ...c])];
+  }
+}
+function forgetWork(id) {
+  const key = 'e:' + id;
+  for (const t of state.tx) if (t.matched === key) delete t.matched; // o lançamento do extrato volta a contar sozinho
+  forgetEntry(id);
+}
+function sheetWorkList(ym) {
+  ym = ym || ui.wkYm || ymOf(todayStr()); ui.wkYm = ym;
+  const ids = mpIds();
+  const rows = [
+    ...state.entries.filter(e => e.work && ids.has(e.accountId) && ymOf(e.date) === ym).map(e => ({ date: e.date, html: `<button class="item" data-action="wk-edit" data-id="${e.id}"><div class="ic inc">${ic('arrowDown')}</div><div class="grow"><div class="t">${esc(e.name)}</div><div class="s">${shortDate(e.date)} · ${WK_VIA[e.work.via] || 'Outros'}${((state.paidAdj || {})['e:' + e.id] || {}).recon ? ' · vinculada ao extrato' : workDupTx(e) ? ' · <span class="badge soon">pode estar no extrato</span>' : ''}</div></div><div class="v pos">+ ${money(e.amount)}</div></button>` })),
+    ...eventsOf(ym).filter(e => e.kind === 'income' && e.paid && ids.has(e.accountId) && !(state.entries.find(x => x.id === e.ref) || {}).work && !state.tx.some(t => t.matched === e.key)).map(e => ({ date: e.date, html: `<div class="item"><div class="ic inc">${ic('arrowDown')}</div><div class="grow"><div class="t">${esc(e.name)}</div><div class="s">${shortDate(e.date)} · Receita recebida</div></div><div class="v pos">+ ${money(e.amount)}</div></div>` })),
+    ...state.tx.filter(t => ids.has(t.accountId) && ymOf(t.date) === ym && t.amount > 0 && !t.own && !String(t.matched || '').startsWith('e:')).map(t => ({ date: t.date, html: `<div class="item"><div class="ic inc">${ic('arrowDown')}</div><div class="grow"><div class="t">${esc(t.name)}</div><div class="s">${shortDate(t.date)} · Extrato importado</div></div><div class="v pos">+ ${money(t.amount)}</div></div>` })),
+  ].sort((a, b) => b.date.localeCompare(a.date));
+  openSheet(`${sheetHead('Entradas de trabalho')}
+    ${card(`<div class="monthnav month-pill"><button class="icon-btn" data-action="wk-ym" data-ym="${ymAdd(ym, -1)}" aria-label="Mês anterior">${ic('left')}</button><h2>${monthYear(ym)}</h2><button class="icon-btn" data-action="wk-ym" data-ym="${ymAdd(ym, 1)}" aria-label="Próximo mês">${ic('right')}</button></div>`)}
+    <div class="kv"><span class="grow">Total do mês</span><b class="pos">${money(mpMonth(ym).work)}</b></div>
+    ${rows.length ? rows.map(r => r.html).join('') : emptyState('wallet', `Nenhuma entrada em ${monthLabel(ym)}`, 'Registre os pagamentos que você recebeu de trabalhos.', '<button class="btn primary" data-action="wk-new">+ Entrada</button>')}`);
+}
+function sheetWorkDups() {
+  const list = workDups();
+  if (!list.length) { closeSheet(); return render(); }
+  openSheet(`${sheetHead('Entradas que podem estar repetidas')}
+    <p class="sheet-hint">Estas entradas têm o mesmo valor de um lançamento do extrato importado, em datas próximas. Enquanto você não decidir, o valor conta uma vez só (pelo extrato).</p>
+    ${list.map(([e, t]) => card(`<div class="kv"><span class="grow">${esc(e.name)} · ${shortDate(e.date)}</span><b>${money(e.amount)}</b></div>
+      <div class="kv"><span class="grow small">Extrato · ${shortDate(t.date)} · ${esc(t.name)}</span><b>${money(t.amount)}</b></div>
+      <div class="btns"><button class="btn primary" data-action="wk-dup-link" data-id="${e.id}" data-tx="${t.id}">É o mesmo: vincular</button><button class="btn outline" data-action="wk-dup-other" data-id="${e.id}" data-tx="${t.id}">São diferentes</button></div>`)).join('')}`);
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-action]'); if (!b) return;
+  const a = b.dataset.action, ds = b.dataset;
+  if (a === 'wk-new') sheetWork();
+  else if (a === 'wk-edit') sheetWork(ds.id);
+  else if (a === 'wk-list') sheetWorkList(ymOf(todayStr()));
+  else if (a === 'wk-ym') sheetWorkList(ds.ym);
+  else if (a === 'wk-dups') sheetWorkDups();
+  else if (a === 'wk-del') { if (confirm('Desfazer esta entrada? O valor sai do saldo do Mercado Pago.')) { forgetWork(ds.id); save(); closeSheet(); render(); toast('Entrada desfeita'); } }
+  else if (a === 'wk-link') { const d = ui.wkPending; if (!d) return; saveWork(d, { kind: ds.kind, id: ds.id }); ui.wkPending = null; save(); closeSheet(); render(); toast('Vinculada ao lançamento existente (conta uma vez)'); }
+  else if (a === 'wk-other') { const f = $('#wk-form'); if (!f) return; f.other.value = '1'; f.requestSubmit(); }
+  else if (a === 'wk-dup-link') { const en = state.entries.find(x => x.id === ds.id), t = state.tx.find(x => x.id === ds.tx); if (en && t) linkTx(en, t); save(); render(); sheetWorkDups(); toast('Vinculada ao extrato'); }
+  else if (a === 'wk-dup-other') { const en = state.entries.find(x => x.id === ds.id); if (en) en.work.notDup = [...(en.work.notDup || []), ds.tx]; save(); render(); sheetWorkDups(); }
+});
+document.addEventListener('submit', e => {
+  const f = e.target; if (!f.dataset || f.dataset.form !== 'wk') return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  const d = wkRead(f), box = $('#wk-dup');
+  if (!(d.amount > 0)) return toast('Informe o valor recebido');
+  if (!d.name) return toast('Informe o cliente ou a origem');
+  const taken = extTaken(d.ext, d.id);
+  if (taken) { box.innerHTML = `<p class="small neg">Este identificador já está em ${taken}. Não dá para registrar o mesmo recebimento duas vezes.</p>`; return; }
+  const cands = d.other ? [] : workCandidates(d, d.id);
+  if (cands.length && !d.id) { // aviso de provável duplicidade: vincular ou confirmar outro pagamento
+    ui.wkPending = d;
+    box.innerHTML = `<div class="alert-strip warn">${ic('warn')}<span class="grow">Já existe um recebimento parecido. É o mesmo?</span></div>
+      ${cands.map(c => `<button type="button" class="item" data-action="wk-link" data-kind="${c.kind}" data-id="${esc(c.id)}"><div class="grow"><div class="t">Vincular a este</div><div class="s">${c.txt}</div></div><div class="v">${money(c.amount)}</div></button>`).join('')}
+      <button type="button" class="btn outline block" data-action="wk-other">Não, é outro pagamento</button>`;
+    return;
+  }
+  saveWork(d); save(); closeSheet(); render(); toast(d.id ? 'Entrada atualizada' : 'Entrada registrada');
+});

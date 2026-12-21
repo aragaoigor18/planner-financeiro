@@ -273,13 +273,14 @@ function applyImport(acc, res) {
     const text = `${t.label} ${t.name}`;
     const type = classify(text);
     const tx = { id, accountId: acc.id, date: t.date, label: t.label, name: t.name, amount: t.amount, type,
-      category: guessCategory(text, t.amount, t.name), own: (type === 'pix' || type === 'transferencia') && isOwnTransfer(t.name) };
+      category: guessCategory(text, t.amount, t.name), own: (type === 'pix' || type === 'transferencia') && isOwnTransfer(t.name), ...(t.extId ? { ext: t.extId } : {}) }; // ext: id da operação (opcional)
     state.tx.push(tx); added.push(tx); seen.add(id);
   }
   if (res.balance != null && !isNaN(res.balance) && (!acc.balanceDate || (res.balanceDate || today) >= acc.balanceDate)) {
     setAnchor(acc, res.balance, res.balanceDate || today); // saldo final do extrato vira a nova abertura
   }
   const matched = reconcile(added);
+  linkWorkTx(added); // entradas de trabalho já registradas com o mesmo id da operação: vincula, sem contar de novo
   save();
   return { added: added.length, skipped, matched };
 }
@@ -345,7 +346,7 @@ const totalBalance = () => hasAccounts() ? round2(state.accounts.reduce((s, a) =
 // Ajuste avulso (ex.: desmarcar um pago antigo, de antes do registro): vira um lançamento no registro de ajustes
 function adjustBalance(delta, accountId) { (state.paidAdj ||= {})['x:' + uid()] = { amt: round2(delta), acc: accountId || null, at: Date.now() }; }
 // Novo saldo informado (à mão ou pelo extrato): vira a abertura, e os ajustes anteriores deixam de contar
-function setAnchor(target, amount, date) { target.base = round2(amount); target.baseAt = Date.now(); if (date) target.balanceDate = date; }
+function setAnchor(target, amount, date) { delete target.noBase; target.base = round2(amount); target.baseAt = Date.now(); if (date) target.balanceDate = date; }
 const accName = id => { const a = state.accounts.find(x => x.id === id); return a ? a.name : ''; };
 // cor do banco é dado (fica no style); tamanho e formato vêm da classe
 const bankDot = (bank, size = 10) => `<i class="bank-dot${size > 10 ? ' lg' : size < 10 ? ' sm' : ''}" style="background:${(BANKS[bank] || BANKS.outro).color}"></i>`;
@@ -353,7 +354,10 @@ function accountTile(a) {
   return `<button class="item" data-action="edit-acc" data-id="${a.id}">
     <div class="ic" style="background:${(BANKS[a.bank] || BANKS.outro).color}1A;color:${(BANKS[a.bank] || BANKS.outro).color}">${ic('bank')}</div>
     <div class="grow"><div class="t">${esc(a.name)}</div><div class="s">${a.balanceDate ? 'Saldo em ' + shortDate(a.balanceDate) : 'Saldo informado'}</div></div>
-    <div class="v ${accBal(a) < 0 ? 'neg' : ''}">${money(accBal(a))}</div></button>`;
+    <div class="v ${!a.noBase && accBal(a) < 0 ? 'neg' : ''}">${accBalTxt(a)}</div></button>`;
+}
+// Conta sem saldo inicial: mostra "não informado" (sem inventar valor)
+function accBalTxt(a) { return a.noBase ? 'Saldo não informado' : money(accBal(a));
 }
 
 // ---------- Movimentação do mês ----------
@@ -476,10 +480,10 @@ function formAccount(a = {}) {
     ${field('Banco', `<select name="bank">${Object.entries(BANKS).map(([k, v]) => `<option value="${k}" ${k === bank ? 'selected' : ''}>${v.name}</option>`).join('')}</select>`)}
     ${field('Apelido da conta', `<input name="name" placeholder="Ex.: Itaú, Santander" value="${esc(a.name || '')}">`)}
     <div class="fields2">
-      ${field('Saldo atual', `<input name="balance" inputmode="decimal" placeholder="0,00" value="${a.id ? fmtInput(accBal(a)) : ''}">`, 'money')}
+      ${field('Saldo atual', `<input name="balance" inputmode="decimal" placeholder="0,00" value="${a.id && !a.noBase ? fmtInput(accBal(a)) : ''}">`, 'money')}
       ${field('Saldo em', `<input name="balanceDate" type="date" value="${a.balanceDate || todayStr()}">`)}
     </div>
-    <p class="sheet-hint">Ao importar um extrato, o saldo é atualizado automaticamente com o saldo final do arquivo.</p>
+    <p class="sheet-hint">Deixe o saldo em branco se ainda não souber: a conta fica com saldo não informado até você preencher. Ao importar um extrato, o saldo é atualizado automaticamente com o saldo final do arquivo.</p>
     <div class="btns">${a.id ? `<button type="button" class="btn danger" data-action="del-acc" data-id="${a.id}">Excluir</button><button type="button" class="btn outline" data-action="import" data-id="${a.id}">Importar</button>` : ''}<button class="btn primary">Salvar</button></div>
   </form>`);
 }

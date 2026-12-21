@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '46 · aviso de vencimento';
+const APP_VERSION = '49 · comprovantes';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -264,25 +264,46 @@ function evIcon(ev) {
 }
 // Marcar como pago mexe no saldo e guarda o ajuste em paidAdj, para desfazer certinho depois.
 // Item com data futura: fica pago, mas só sai do saldo no dia (pending) — até lá a previsão ainda conta com ele.
-function setPaid(ev, val) {
+// opt (opcional, v47): { via: pix|boleto|debito|credito, acc, pd (data do pagamento), card }.
+// Pix/boleto/débito: sai da conta escolhida. Crédito: não mexe no saldo — vira compra na fatura do cartão
+// (entry com payOf) e só sai do saldo quando a fatura for paga. Sem opt: comportamento de sempre.
+function setPaid(ev, val, opt) {
   if (!!state.paid[ev.key] === val) return;
+  applyPaid(ev, val, opt); save();
+}
+function applyPaid(ev, val, opt) {
   state.paidAdj ||= {};
   if (val) {
     state.paid[ev.key] = true;
-    const amt = sign(ev) * ev.amount, acc = ev.accountId || null;
-    if (ev.date && ev.date > todayStr()) state.paidAdj[ev.key] = { amt, acc, on: ev.date, pending: true };
-    else state.paidAdj[ev.key] = { amt, acc, at: Date.now() }; // o saldo é calculado a partir daqui
+    const o = opt || {}, meta = o.via ? { via: o.via, ...(o.pd ? { pd: o.pd } : {}) } : {};
+    if (o.via === 'credito') {
+      const id = uid();
+      state.entries.push({ id, kind: 'expense', name: ev.name, amount: ev.amount, date: o.pd || todayStr(), category: ev.category || 'outros', cardId: o.card, accountId: null, installments: 1, payOf: ev.key });
+      state.paidAdj[ev.key] = { amt: 0, acc: null, at: Date.now(), ...meta, card: o.card, ent: id };
+      return;
+    }
+    const amt = sign(ev) * ev.amount, acc = (o.via && o.acc) || ev.accountId || null, on = o.pd || ev.date;
+    if (on && on > todayStr()) state.paidAdj[ev.key] = { amt, acc, on, pending: true, ...meta };
+    else state.paidAdj[ev.key] = { amt, acc, at: Date.now(), ...meta }; // o saldo é calculado a partir daqui
   } else {
     delete state.paid[ev.key];
     undoPaidAdj(ev.key, ev);
   }
-  save();
+}
+// Forma/banco/data já informados de um pagamento (para refazer igual ao editar o item)
+function payOpts(key) {
+  const a = (state.paidAdj || {})[key];
+  return a && a.via && !a.lab && !a.lacc ? { via: a.via, acc: a.acc, pd: a.pd, card: a.card } : null;
 }
 // Devolve ao saldo o que a marcação de pago tirou. Sem registro: se veio do extrato (conciliado), o saldo
 // já é o do banco e não muda; marcação antiga (antes do registro) desfaz pelo valor do item.
 function undoPaidAdj(key, ev) {
   const adj = (state.paidAdj || {})[key];
-  if (adj) { delete state.paidAdj[key]; return; } // sem o registro, o saldo calculado volta sozinho
+  if (adj) {
+    delete state.paidAdj[key];
+    if (adj.ent) state.entries = state.entries.filter(x => x.id !== adj.ent); // crédito: a compra sai da fatura
+    if (adj.lab !== 'noadj') return; // sem o registro, o saldo calculado volta sozinho
+  }
   if (!ev || state.tx.some(t => t.matched === key)) return;
   adjustBalance(-sign(ev) * ev.amount, ev.accountId);
 }
@@ -307,7 +328,7 @@ function repricePaid() {
     const a = A[k]; if (!a || !a.amt || a.recon || !/^[er]:/.test(k)) continue;
     let ev; try { ev = findEv(k); } catch { ev = null; }
     if (!ev) continue;
-    const amt = sign(ev) * ev.amount, acc = ev.accountId || null;
+    const amt = sign(ev) * ev.amount, acc = a.via ? a.acc || null : ev.accountId || null; // banco escolhido no pagamento fica
     if (Math.abs(amt - a.amt) >= 0.005 || (a.acc || null) !== acc) { a.amt = amt; a.acc = acc; ch = true; }
   }
   return ch;
@@ -333,6 +354,7 @@ function forgetEntry(id) {
   const e = state.entries.find(x => x.id === id), key = 'e:' + id;
   if (e && state.paid[key]) undoPaidAdj(key, { key, kind: e.kind, amount: e.amount, accountId: e.accountId });
   delete state.paid[key];
+  if (e && e.payOf && ((state.paidAdj || {})[e.payOf] || {}).ent === id) { delete state.paid[e.payOf]; delete state.paidAdj[e.payOf]; } // compra criada ao pagar no crédito
   state.entries = state.entries.filter(x => x.id !== id);
 }
 const findEv = key => {
@@ -356,7 +378,7 @@ function renderTabs() {
 }
 function render() {
   renderTabs();
-  const v = { home: viewHome, ext: viewExt, cal: viewCal, pay: viewPay, cards: viewCards, menu: viewMenu, profile: viewProfile, bills: viewBills, rides: viewRides, report: viewReport }[ui.tab] || viewHome;
+  const v = { home: viewHome, ext: viewExt, cal: viewCal, pay: viewPay, cards: viewCards, menu: viewMenu, profile: viewProfile, bills: viewBills, rides: viewRides, report: viewReport, rcpt: typeof viewRcpt === 'function' ? viewRcpt : viewHome }[ui.tab] || viewHome;
   // Uma tela que falhar ao desenhar não deixa o app em branco: mostra o erro e caminhos de volta
   let html;
   try { html = v(); } catch (e) {
@@ -455,7 +477,7 @@ function viewHome() {
       <button class="icon-btn" data-action="toggle-hide" aria-label="${state.hidden ? 'Mostrar valores' : 'Ocultar valores'}">${ic(state.hidden ? 'eyeoff' : 'eye')}</button></div>
     <div class="bal-value ${bal < 0 ? 'neg' : ''} ${money(bal).length > 14 ? 'is-long' : ''}">${money(bal)}</div>
     <div class="bal-proj">Previsto para ${shortDate(mkDate(ym, dim(ym)))}: <b class="${endBal < 0 ? 'neg' : ''}">${money(endBal)}</b></div>
-    ${accs ? `<div class="bal-accs">${state.accounts.map(a => `<button class="bal-acc" data-action="edit-acc" data-id="${a.id}">${bankDot(a.bank)}<span class="grow">${esc(a.name)}</span><b class="${accBal(a) < 0 ? 'neg' : ''}">${money(accBal(a))}</b></button>`).join('')}</div>` : ''}
+    ${accs ? `<div class="bal-accs">${state.accounts.map(a => `<button class="bal-acc" data-action="edit-acc" data-id="${a.id}">${bankDot(a.bank)}<span class="grow">${esc(a.name)}</span><b class="${!a.noBase && accBal(a) < 0 ? 'neg' : ''}">${accBalTxt(a)}</b></button>`).join('')}</div>` : ''}
   `, 'bal-card');
 
   // 2) Ações rápidas logo abaixo do saldo
@@ -500,6 +522,7 @@ function viewHome() {
     <div class="cols">
       <div>
         ${balance}
+        ${mpCardHtml()}
         ${quick}
         ${empty ? card(`<div class="card-head">${ic('sparkle')}<span class="grow strong">Comece por aqui</span></div>
           <p class="small">Cadastre seus cartões (com dia de fechamento e vencimento), suas contas fixas e seu salário. O calendário calcula sozinho quanto sobra em cada dia do mês.</p>
@@ -814,7 +837,8 @@ function sheetEvent(ev) {
   openSheet(`${sheetHead(esc(ev.name))}
     ${card(`<div class="sum-lbl">${ev.type === 'card' ? 'Fatura do cartão' : ev.type === 'recurring' ? (inc ? 'Receita fixa' : 'Conta fixa') : (CATS[ev.category] || CATS.outros).name}</div>
       <div class="sum-value ${inc ? 'pos' : ''}">${money(ev.amount)}</div>
-      <div class="row mt-2"><span class="grow small">${dayLabel(ev.date)}</span><span class="badge ${cls}">${st}</span></div>`)}
+      <div class="row mt-2"><span class="grow small">${dayLabel(ev.date)}</span><span class="badge ${cls}">${st}</span></div>
+      ${ev.paid && !inc ? `<div class="sep"></div>${linkRow('wallet', payInfo(ev.key), '', 'pay-edit', `data-key="${esc(ev.key)}"`)}${typeof rcptRowFor === 'function' ? rcptRowFor(ev.key) : ''}` : ''}`)}
     ${r ? `<form data-form="override"><input type="hidden" name="key" value="${ev.key}">
       ${field(`Valor só em ${monthLabel(ymOf(ev.date))} (ex.: conta de luz variou)`, `<input name="amount" inputmode="decimal" value="${fmtInput(ev.amount)}">`, 'money')}
       <button class="btn outline block">Atualizar valor deste mês</button></form>` : ''}
@@ -998,6 +1022,7 @@ document.addEventListener('click', e => {
     }
     case 'toggle-inv': case 'toggle-paid': {
       const ev = findEv(ds.key); if (!ev) break;
+      if (!ev.paid && ev.kind === 'expense') { sheetPay(ev); break; } // pergunta forma, banco e data
       setPaid(ev, !ev.paid); closeSheet(); render();
       toast(ev.paid ? 'Desmarcado' : ev.kind === 'income' ? 'Recebido ✓' : 'Pago ✓'); break;
     }
@@ -1038,9 +1063,10 @@ document.addEventListener('submit', e => {
     const evOf = x => ({ key: 'e:' + x.id, kind: x.kind, amount: x.amount, accountId: x.accountId, date: x.date });
     if (old) {
       const key = 'e:' + old.id, wasPaid = !!state.paid[key], reconciled = state.tx.some(t => t.matched === key);
+      const po = wasPaid && !reconciled ? payOpts(key) : null; // forma/banco informados continuam
       if (wasPaid && !reconciled) setPaid(evOf(old), false); // desfaz o ajuste antigo…
       Object.assign(old, en);
-      if (wasPaid && !reconciled && !old.cardId) setPaid(evOf(old), true); // …e refaz com o valor/conta/data novos
+      if (wasPaid && !reconciled && !old.cardId) setPaid(evOf(old), true, po); // …e refaz com o valor/conta/data novos
     } else {
       state.entries.push(en);
       if (!en.cardId && en.date <= todayStr()) setPaid(evOf(en), true); // já aconteceu: entra como pago e ajusta o saldo
@@ -1068,8 +1094,12 @@ document.addEventListener('submit', e => {
   } else if (type === 'account') {
     const a = { id: d.id || uid(), bank: d.bank, name: d.name.trim() || BANKS[d.bank].name };
     const old = state.accounts.find(x => x.id === a.id), bal = parseMoney(d.balance), date = d.balanceDate || todayStr();
-    if (old) { Object.assign(old, a); if (Math.abs(bal - accBal(old)) >= 0.005 || date !== old.balanceDate) setAnchor(old, bal, date); } // só vira nova abertura se o saldo mudou
-    else { setAnchor(a, bal, date); state.accounts.push(a); }
+    const blank = !String(d.balance || '').trim(); // saldo em branco = não informado (nada é inventado)
+    if (old) {
+      Object.assign(old, a);
+      if (old.noBase && blank) { /* continua não informado */ }
+      else if (old.noBase || Math.abs(bal - accBal(old)) >= 0.005 || date !== old.balanceDate) { delete old.noBase; setAnchor(old, bal, date); } // só vira nova abertura se o saldo mudou
+    } else { setAnchor(a, bal, date); if (blank) a.noBase = true; state.accounts.push(a); }
     save(); closeSheet(); render(); toast('Conta salva');
   } else if (type === 'ctx') {
     const t = state.cardTx.find(x => x.id === d.id);
