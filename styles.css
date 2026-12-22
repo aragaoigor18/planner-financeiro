@@ -607,3 +607,19 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .rc-opt input[type=radio] { width: 22px; height: 22px; flex: none; accent-color: var(--c-brand); margin: 0 var(--sp-1) 0 0; }
 .rc-id { word-break: break-all; text-align: right; max-width: 60%; }
 #rc-paste-box { width: 100%; min-height: 120px; border: 1px solid var(--c-line); border-radius: var(--r-md); padding: var(--sp-2) var(--sp-3); font: inherit; font-size: var(--fs-input); background: var(--c-surface); }
+
+/* Assistente do Planner (v51) */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.as-log { display: flex; flex-direction: column; }
+.as-me { align-self: flex-end; max-width: 85%; margin: var(--sp-3) 0 0; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-lg); background: var(--c-accent); color: var(--c-surface); font-size: var(--fs-callout); line-height: var(--lh-body); overflow-wrap: anywhere; }
+.as-h { font-size: var(--fs-headline); font-weight: var(--fw-bold); margin: 0 0 var(--sp-1); outline-offset: 4px; }
+.as-total { border-top: 1px solid var(--c-line); padding-top: var(--sp-2); margin-top: var(--sp-2); }
+.as-total .grow { color: var(--c-text); font-size: var(--fs-callout); font-weight: var(--fw-semibold); }
+.as-chips { flex-wrap: wrap; }
+.as-chips .chip { border: 1px solid var(--c-line-strong); color: var(--c-text); text-align: left; }
+.as-opts .item + .item { border-top: 1px solid var(--c-line); }
+.as-flow { border: 2px solid var(--c-brand); }
+.as-form { display: flex; gap: var(--sp-2); align-items: stretch; margin-top: var(--sp-4); }
+.as-form .field { margin: 0; }
+.as-send { flex: none; }
+.as-btns .btn { min-width: 30%; }
