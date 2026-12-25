@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '51 · assistente do planner';
+const APP_VERSION = '52 · conferência de saldo';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -284,7 +284,7 @@ function applyPaid(ev, val, opt) {
     }
     const amt = sign(ev) * ev.amount, acc = (o.via && o.acc) || ev.accountId || null, on = o.pd || ev.date;
     if (on && on > todayStr()) state.paidAdj[ev.key] = { amt, acc, on, pending: true, ...meta };
-    else state.paidAdj[ev.key] = { amt, acc, at: Date.now(), ...meta }; // o saldo é calculado a partir daqui
+    else state.paidAdj[ev.key] = { amt, acc, at: atFor(acc, on, o.inc), ...meta }; // o saldo é calculado a partir daqui
   } else {
     delete state.paid[ev.key];
     undoPaidAdj(ev.key, ev);
@@ -305,12 +305,15 @@ function undoPaidAdj(key, ev) {
     if (adj.lab !== 'noadj') return; // sem o registro, o saldo calculado volta sozinho
   }
   if (!ev || state.tx.some(t => t.matched === key)) return;
+  const a = hasAccounts() && anchorOf(ev.accountId);
+  if (a && mkCurrent(a) && inAnchor(a.id, ev.date) === true) return; // saldo já conferido depois desse item: não muda
   adjustBalance(-sign(ev) * ev.amount, ev.accountId);
 }
 // Pagamentos marcados com data futura saem do saldo quando o dia chega
 function settlePaidAdj() {
   const t = todayStr(); let changed = false;
-  for (const a of Object.values(state.paidAdj || {})) if (a && a.pending && a.on <= t) { a.at = Date.now(); delete a.pending; delete a.on; changed = true; }
+  for (const a of Object.values(state.paidAdj || {})) if (a && a.pending && a.on <= t) { a.at = toDate(a.on).getTime(); // hora do dia agendado (igual nos dois aparelhos)
+     delete a.pending; delete a.on; changed = true; }
   if (changed) save();
 }
 const pendingPaid = key => !!((state.paidAdj || {})[key] || {}).pending;
@@ -758,6 +761,7 @@ function viewProfile() {
 function openSheet(html) {
   $('#sheet-root').innerHTML = `<div class="overlay" data-action="close-sheet"><div class="sheet"><div class="grab"></div>${html}</div></div>`;
   const f = $('#sheet-root input:not([type=hidden])'); if (f && matchMedia('(min-width:900px)').matches) f.focus();
+  if (typeof paintMk === 'function') paintMk();
 }
 // Fechar a folha redesenha a tela se chegaram dados da nuvem enquanto ela estava aberta
 const closeSheet = () => { $('#sheet-root').innerHTML = ''; if (ui.renderPending && !ui.gate && !(typeof lk !== 'undefined' && lk.locked)) render(); };
@@ -1023,7 +1027,12 @@ document.addEventListener('click', e => {
     case 'toggle-inv': case 'toggle-paid': {
       const ev = findEv(ds.key); if (!ev) break;
       if (!ev.paid && ev.kind === 'expense') { sheetPay(ev); break; } // pergunta forma, banco e data
-      setPaid(ev, !ev.paid); closeSheet(); render();
+      let opt; // recebimento com data até o dia do saldo informado: perguntar se já está nele
+      if (!ev.paid && inAnchor(ev.accountId, ev.date)) {
+        const a = anchorOf(ev.accountId), day = anchorDay(a);
+        opt = confirm(`Este valor já estava no saldo informado em ${shortDate(day)}?\n\nOK = já estava (não conta de novo)\nCancelar = não estava (entra no saldo agora)`) ? { pd: day, inc: true } : { pd: todayStr() };
+      }
+      setPaid(ev, !ev.paid, opt); closeSheet(); render();
       toast(ev.paid ? 'Desmarcado' : ev.kind === 'income' ? 'Recebido ✓' : 'Pago ✓'); break;
     }
     case 'edit-rec': formRecurring(state.recurring.find(r => r.id === ds.id)); break;
@@ -1061,15 +1070,17 @@ document.addEventListener('submit', e => {
     const pw = d.payWith || '';
     if (pw.startsWith('a:')) en.accountId = pw.slice(2); else if (pw) { en.cardId = pw; en.installments = +d.installments || 1; }
     const evOf = x => ({ key: 'e:' + x.id, kind: x.kind, amount: x.amount, accountId: x.accountId, date: x.date });
+    let inc = incOf(d);
     if (old) {
       const key = 'e:' + old.id, wasPaid = !!state.paid[key], reconciled = state.tx.some(t => t.matched === key);
+      if (old.date === en.date && wasIn(key)) inc = true;
       const po = wasPaid && !reconciled ? payOpts(key) : null; // forma/banco informados continuam
       if (wasPaid && !reconciled) setPaid(evOf(old), false); // desfaz o ajuste antigo…
       Object.assign(old, en);
-      if (wasPaid && !reconciled && !old.cardId) setPaid(evOf(old), true, po); // …e refaz com o valor/conta/data novos
+      if (wasPaid && !reconciled && !old.cardId) setPaid(evOf(old), true, { ...po, inc }); // …e refaz com o valor/conta/data novos
     } else {
       state.entries.push(en);
-      if (!en.cardId && en.date <= todayStr()) setPaid(evOf(en), true); // já aconteceu: entra como pago e ajusta o saldo
+      if (!en.cardId && en.date <= todayStr()) setPaid(evOf(en), true, { inc }); // já aconteceu: entra como pago e ajusta o saldo
     }
     save(); closeSheet(); render(); toast(en.cardId ? 'Compra adicionada à fatura' : 'Lançamento salvo');
   } else if (type === 'recurring') {
@@ -1095,11 +1106,8 @@ document.addEventListener('submit', e => {
     const a = { id: d.id || uid(), bank: d.bank, name: d.name.trim() || BANKS[d.bank].name };
     const old = state.accounts.find(x => x.id === a.id), bal = parseMoney(d.balance), date = d.balanceDate || todayStr();
     const blank = !String(d.balance || '').trim(); // saldo em branco = não informado (nada é inventado)
-    if (old) {
-      Object.assign(old, a);
-      if (old.noBase && blank) { /* continua não informado */ }
-      else if (old.noBase || Math.abs(bal - accBal(old)) >= 0.005 || date !== old.balanceDate) { delete old.noBase; setAnchor(old, bal, date); } // só vira nova abertura se o saldo mudou
-    } else { setAnchor(a, bal, date); if (blank) a.noBase = true; state.accounts.push(a); }
+    if (old) Object.assign(old, a); // saldo de conta existente só muda pela conferência
+    else { setAnchor(a, bal, date); if (blank) a.noBase = true; state.accounts.push(a); }
     save(); closeSheet(); render(); toast('Conta salva');
   } else if (type === 'ctx') {
     const t = state.cardTx.find(x => x.id === d.id);

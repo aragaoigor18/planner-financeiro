@@ -208,7 +208,7 @@ function rcApply(d, target) {
     const ev = findEv(id); if (!ev) throw new Error('Conta não encontrada');
     if (!ev.paid) {
       if (via === 'credito') { const c = cardsForAcc(d.acc)[0]; if (!c) throw new Error('Cadastre um cartão para pagar no crédito'); applyPaid(ev, true, { via, acc: d.acc, pd: d.date, card: c.id }); }
-      else applyPaid(ev, true, via ? { via, acc: d.acc, pd: d.date } : { pd: d.date, via: undefined });
+      else applyPaid(ev, true, via ? { via, acc: d.acc, pd: d.date, inc: d.inc } : { pd: d.date, inc: d.inc });
     }
     const a = (state.paidAdj || {})[id]; if (a && d.ext && !a.rid) a.rid = d.ext;
     return { kind: 'ev', id };
@@ -217,7 +217,7 @@ function rcApply(d, target) {
   const en = { id: uid(), kind: 'expense', name: d.name, amount: d.amount, date: d.date, category: guessCategory(d.name, -d.amount, d.name) || 'outros', accountId: d.acc || null, installments: 1, ...(d.ext ? { rid: d.ext } : {}) };
   if (via === 'credito') { const c = cardsForAcc(d.acc)[0]; if (!c) throw new Error('Cadastre um cartão para lançar no crédito'); en.cardId = c.id; en.accountId = null; state.entries.push(en); return { kind: 'entry', id: en.id }; } // compra na fatura: não mexe no saldo agora
   state.entries.push(en);
-  applyPaid({ key: 'e:' + en.id, kind: 'expense', amount: en.amount, accountId: en.accountId, date: en.date }, true, via ? { via, acc: d.acc, pd: d.date } : null);
+  applyPaid({ key: 'e:' + en.id, kind: 'expense', amount: en.amount, accountId: en.accountId, date: en.date }, true, via ? { via, acc: d.acc, pd: d.date, inc: d.inc } : { inc: d.inc });
   return { kind: 'ev', id: 'e:' + en.id };
 }
 function rcLinkTxt(x) {
@@ -329,7 +329,7 @@ document.addEventListener('submit', async e => {
   const f = e.target; if (!f.dataset || f.dataset.form !== 'rc') return;
   e.preventDefault(); e.stopImmediatePropagation();
   const fd = Object.fromEntries(new FormData(f)), base = ui.rcDraft; if (!base) return;
-  const d = { ...base, amount: parseMoney(fd.amount), date: fd.date, name: (fd.name || '').trim(), via: fd.via || '', acc: fd.acc || '', ext: (fd.ext || '').trim() };
+  const d = { ...base, inc: incOf(fd), amount: parseMoney(fd.amount), date: fd.date, name: (fd.name || '').trim(), via: fd.via || '', acc: fd.acc || '', ext: (fd.ext || '').trim() };
   if (!(d.amount > 0)) return toast('Informe o valor');
   if (!d.name) return toast('Informe o destinatário');
   if (!fd.target) return toast('Escolha a que vincular (ou deixe pendente)');
@@ -338,7 +338,7 @@ document.addEventListener('submit', async e => {
   if (ex && fd.target !== 'pending' && fd.target !== `${ex.kind}:${ex.id}`) return toast('Este identificador já está noutro lançamento: vincule a ele');
   let link;
   try { link = rcApply(d, fd.target); } catch (err) { return toast(err.message); }
-  const { img, edit, unsure, ...meta } = d;
+  const { img, edit, unsure, inc, ...meta } = d;
   meta.bank = (state.accounts.find(a => a.id === d.acc) || {}).bank || d.bank || '';
   meta.link = link;
   try { await rcPut(meta, img); } catch (err) { return toast('Não consegui guardar o comprovante neste aparelho'); }

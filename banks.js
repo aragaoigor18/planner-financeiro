@@ -277,10 +277,13 @@ function applyImport(acc, res) {
     state.tx.push(tx); added.push(tx); seen.add(id);
   }
   if (res.balance != null && !isNaN(res.balance) && (!acc.balanceDate || (res.balanceDate || today) >= acc.balanceDate)) {
-    setAnchor(acc, res.balance, res.balanceDate || today); // saldo final do extrato vira a nova abertura
+    const on = res.balanceDate || today, mk = mkCurrent(acc) && on === acc.balanceDate; // saldo conferido no mesmo dia do extrato
+    if (!mk || (Math.abs(res.balance - acc.base) >= 0.005 && confirm(`Você conferiu o saldo de ${acc.name} neste mesmo dia: ${money(acc.base)}. O extrato traz ${money(res.balance)}.\n\nOK = usar o do extrato\nCancelar = manter o conferido`)))
+      setAnchor(acc, res.balance, on); // saldo final do extrato vira a nova abertura
   }
   const matched = reconcile(added);
   linkWorkTx(added); // entradas de trabalho já registradas com o mesmo id da operação: vincula, sem contar de novo
+  dupAfterAnchor(acc, added);
   save();
   return { added: added.length, skipped, matched };
 }
@@ -347,13 +350,178 @@ const totalBalance = () => hasAccounts() ? round2(state.accounts.reduce((s, a) =
 function adjustBalance(delta, accountId) { (state.paidAdj ||= {})['x:' + uid()] = { amt: round2(delta), acc: accountId || null, at: Date.now() }; }
 // Novo saldo informado (à mão ou pelo extrato): vira a abertura, e os ajustes anteriores deixam de contar
 function setAnchor(target, amount, date) { delete target.noBase; target.base = round2(amount); target.baseAt = Date.now(); if (date) target.balanceDate = date; }
+// ---------- Saldo informado × movimentos (v52) ----------
+// O saldo informado (abertura) já inclui o que aconteceu antes dele. Um movimento com data anterior, registrado
+// depois, ganha uma hora "de antes" (at) e não conta de novo; no mesmo dia, o formulário pergunta.
+// shortcut: compara a data digitada, não a hora do banco; o extrato importado cobre o erro de data (dupAfterAnchor).
+const dayOfTs = ts => { const d = new Date(ts); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const hm = ts => new Date(ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+const anchorOf = id => hasAccounts() ? state.accounts.find(a => a.id === id) || state.accounts[0] : state.profile;
+const anchorDay = a => a.balanceDate || dayOfTs(a.baseAt);
+const noonOf = date => toDate(date).getTime() + 43200000;
+// false = conta normalmente · true = já está no saldo (data anterior) · 'ask' = mesmo dia
+function inAnchor(acc, date) {
+  const a = anchorOf(acc);
+  if (!a || a.noBase || !a.baseAt || !date) return false;
+  const day = anchorDay(a);
+  return date < day ? true : date === day ? 'ask' : false;
+}
+function atFor(acc, date, inc) {
+  const s = inAnchor(acc, date);
+  if (s === true) return Math.min(anchorOf(acc).baseAt, noonOf(date));
+  return s === 'ask' && inc ? anchorOf(acc).baseAt : Date.now();
+}
+// Pagamento que hoje está dentro do saldo informado (editar sem mudar a data não pode descontar de novo)
+function wasIn(key) {
+  const x = (state.paidAdj || {})[key];
+  return !!(x && x.amt && !x.pending && !adjActive(x, anchorOf(x.acc).baseAt));
+}
+const incOf = d => Object.keys(d).some(k => k.startsWith('inc_') && d[k] === '1');
+// Quais contas e datas o formulário aberto vai mexer
+function mkAsk(f) {
+  const d = Object.fromEntries(new FormData(f)), t = f.dataset.form;
+  const same = () => { const old = d.id && state.entries.find(x => x.id === d.id); return old && old.date === d.date && wasIn('e:' + d.id); };
+  if (t === 'pay') return !d.via || d.via === 'credito' || (d.edit && payAbsorbed(d.key)) ? [] : [[d.acc || (findEv(d.key) || {}).accountId, d.pd]];
+  if (t === 'entry') { const p = d.payWith || ''; return (!p || p.startsWith('a:')) && !same() ? [[p.slice(2), d.date]] : []; }
+  if (t === 'ride') return d.cardId || same() ? [] : [['', d.date]];
+  if (t === 'wk') return same() ? [] : [[d.acc, d.date]];
+  if (t === 'wd') {
+    const old = d.id && (state.paidAdj || {})['w:' + d.id];
+    return [d.from, ...Object.keys(d).filter(k => k.startsWith('to_') && parseMoney(d[k]) > 0).map(k => k.slice(3))]
+      .filter(a => !(old && old.wd.date === d.date && wasIn(a === d.from ? 'w:' + d.id : `w:${d.id}:${a}`))).map(a => [a, d.date]);
+  }
+  if (t === 'rc') { const tg = d.target || 'pending'; return tg === 'pending' || tg.startsWith('tx:') || d.via === 'credito' || (tg.startsWith('ev:') && state.paid[tg.slice(3)]) ? [] : [[d.acc, d.date]]; }
+  return [];
+}
+function paintMk() {
+  const f = $('#sheet-root form[data-form]'); if (!f) return;
+  const html = mkAsk(f).map(([acc, date]) => {
+    const s = inAnchor(acc, date); if (!s) return '';
+    const a = anchorOf(acc), day = anchorDay(a), nm = a.name ? esc(a.name) + ': ' : '';
+    if (s === true) return `<p class="note">${nm}data anterior ao saldo informado de ${shortDate(day)}. Este valor já está nele e não conta de novo.</p>`;
+    return field(`${nm}já estava no saldo informado ${dayOfTs(a.baseAt) === day ? `em ${shortDate(day)} às ${hm(a.baseAt)}` : `de ${shortDate(day)}`}?`,
+      `<select name="inc_${a.id || ''}" required><option value="">Escolha</option><option value="1">Sim, já estava (não conta de novo)</option><option value="0">Não, foi depois (conta agora)</option></select>`);
+  }).join('');
+  let box = f.querySelector('.mk-q');
+  if (!box) { if (!html) return; box = document.createElement('div'); box.className = 'mk-q'; f.insertBefore(box, f.querySelector('.btns')); }
+  if (box.dataset.sig !== html) { box.dataset.sig = html; box.innerHTML = html; } // só redesenha se a pergunta mudou (não perde a resposta)
+}
+for (const ev of ['change', 'input']) document.addEventListener(ev, e => { if (e.target.closest('#sheet-root')) paintMk(); });
+
+// ---------- Marco: conferência de saldo (v52) ----------
+// Registro em paidAdj['m:<id>'] = { amt: 0, acc, at, mk: { bal, calc, diff, prev, undoAt? } }: vale zero no saldo,
+// não é receita nem despesa, sincroniza e entra no backup como os outros registros.
+const mkList = accId => Object.entries(state.paidAdj || {}).filter(([k, x]) => k.startsWith('m:') && x && x.mk && (!accId || x.acc === accId))
+  .map(([k, x]) => ({ id: k.slice(2), ...x })).sort((a, b) => b.at - a.at);
+const mkCurrent = a => { const m = mkList(a.id)[0]; return m && !m.mk.undoAt && m.at === a.baseAt ? m : null; }; // só o último, e sem saldo mais novo
+const mkWhen = a => mkCurrent(a) ? `Conferido em ${shortDate(dayOfTs(a.baseAt))} às ${hm(a.baseAt)}` : '';
+function mkConfirm(a, bal) {
+  settlePaidAdj();
+  const calc = a.noBase ? null : accBal(a), prev = { base: a.base || 0, baseAt: a.baseAt || 0, balanceDate: a.balanceDate || null, noBase: !!a.noBase };
+  setAnchor(a, bal, todayStr());
+  (state.paidAdj ||= {})['m:' + uid()] = { amt: 0, acc: a.id, at: a.baseAt, mk: { bal, calc, diff: calc == null ? null : round2(bal - calc), prev } };
+}
+function mkUndo(id) {
+  const m = mkList().find(x => x.id === id), a = m && state.accounts.find(x => x.id === m.acc);
+  if (!a || (mkCurrent(a) || {}).id !== id) return false;
+  const p = m.mk.prev;
+  a.base = p.base; a.baseAt = p.baseAt; a.balanceDate = p.balanceDate; a.undoAt = Date.now(); // undoAt: a sincronização não traz o marco de volta
+  if (p.noBase) a.noBase = true; else delete a.noBase;
+  state.paidAdj['m:' + id] = { amt: 0, acc: m.acc, at: m.at, mk: { ...m.mk, undoAt: a.undoAt } };
+  return true;
+}
+const signed = v => (v > 0 ? '+ ' : v < 0 ? '- ' : '') + money(Math.abs(v));
+function sheetMkList() {
+  const group = (title, accs) => {
+    if (!accs.length) return '';
+    const ids = new Set(accs.map(a => a.id)), hist = mkList().filter(m => ids.has(m.acc));
+    return `<div class="field-lbl">${title}</div>
+      ${card(accs.map(a => `<button class="item" data-action="mk" data-id="${a.id}"><div class="ic">${bankDot(a.bank, 12)}</div><div class="grow"><div class="t">${esc(a.name)}</div><div class="s">${mkWhen(a) || 'Toque para conferir'}</div></div><div class="v">${accBalTxt(a)}</div></button>`).join(''))}
+      ${hist.length ? card(`<div class="card-title">Histórico de conferências</div>${hist.map(m => { const a = accs.find(x => x.id === m.acc);
+        return `<div class="kv"><span class="grow">${esc(a.name)} · ${shortDate(dayOfTs(m.at))} às ${hm(m.at)}</span></div>
+          <p class="note mt-0">Banco ${money(m.mk.bal)} · ${m.mk.diff == null ? 'primeiro saldo' : 'diferença ' + signed(m.mk.diff)}${m.mk.undoAt ? ' · <span class="badge">desfeito</span>' : ''}</p>
+          ${(mkCurrent(a) || {}).id === m.id ? `<button class="btn outline block mt-2" data-action="mk-undo" data-id="${m.id}">Desfazer esta conferência</button>` : ''}`; }).join('')}`) : ''}`;
+  };
+  openSheet(`${sheetHead('Conferir saldo')}
+    <p class="sheet-hint">Compare um banco por vez com o app do banco. O ajuste é só uma conciliação: não cria receita nem despesa e nada do histórico é apagado.</p>
+    ${group('Contas pessoais', state.accounts.filter(a => a.bank !== 'mercadopago'))}
+    ${group('Mercado Pago · trabalho (separado)', mpAccs())}
+    ${hasAccounts() ? '' : emptyState('bank', 'Nenhuma conta cadastrada', 'Cadastre suas contas para conferir o saldo de cada banco.', '<button class="btn primary" data-action="new-acc">Adicionar conta</button>')}`);
+}
+function sheetMk(id) {
+  settlePaidAdj();
+  const a = state.accounts.find(x => x.id === id); if (!a) return;
+  openSheet(`${sheetHead('Conferir ' + esc(a.name))}
+    <form data-form="mk" id="mk-form"><input type="hidden" name="id" value="${a.id}"><input type="hidden" name="seen" value="${accBal(a)}">
+      <p class="sheet-hint">Abra o app do banco e digite o <b>saldo disponível agora</b>.${a.bank === 'mercadopago' ? ' Conta de trabalho: fica separada das contas pessoais.' : ''}</p>
+      ${field('Saldo no banco', '<input name="balance" inputmode="decimal" placeholder="0,00" required>', 'money')}
+      <label class="field check"><input type="checkbox" name="neg"><span>Estou no negativo (cheque especial)</span></label>
+      <div id="mk-prev"></div>
+      <div class="btns"><button type="button" class="btn outline" data-action="mk-list">Cancelar</button><button class="btn primary">Confirmar</button></div>
+    </form>`);
+  paintMkPrev();
+}
+function mkRead(f) {
+  const d = Object.fromEntries(new FormData(f)), raw = String(d.balance || '').trim(), v = Math.abs(parseMoney(raw));
+  const ok = /\d/.test(raw) && /^[\sR$\-.,\d]+$/.test(raw);
+  return { d, ok, bal: d.neg || raw.startsWith('-') ? -v || 0 : v };
+}
+function paintMkPrev() {
+  const f = $('#mk-form'), box = $('#mk-prev'); if (!f || !box) return;
+  const r = mkRead(f), a = state.accounts.find(x => x.id === r.d.id); if (!a) return;
+  const calc = accBal(a), diff = round2(r.bal - calc), mp = a.bank === 'mercadopago';
+  const mine = round2(state.accounts.filter(x => x.bank !== 'mercadopago').reduce((s, x) => s + accBal(x), 0));
+  const line = (l, v) => `<div class="kv"><span class="grow">${l}</span><b>${v}</b></div>`;
+  box.innerHTML = card(line('Saldo no Planner', a.noBase ? 'não informado' : money(calc)) + line('Saldo no banco', r.ok ? money(r.bal) : '—')
+    + line('Diferença', r.ok && !a.noBase ? signed(diff) : '—') + line('Referência', `${toDate(todayStr()).toLocaleDateString('pt-BR')} às ${hm(Date.now())}`)
+    + (r.ok ? `<div class="sep"></div>${line(esc(a.name), `${a.noBase ? 'não informado' : money(calc)} → ${money(r.bal)}`)}
+      ${mp ? '' : line('Contas pessoais (sem Mercado Pago)', `${money(mine)} → ${money(round2(mine + diff))}`)}
+      ${line('Total no Início', `${money(totalBalance())} → ${money(round2(totalBalance() + diff))}`)}
+      <p class="note">${diff || a.noBase ? 'Ajuste de conciliação: não é receita nem despesa.' : 'Sem diferença: fica registrada só a data da conferência.'}</p>` : ''));
+}
+document.addEventListener('input', e => { if (e.target.closest('#mk-form')) paintMkPrev(); });
+document.addEventListener('change', e => { if (e.target.closest('#mk-form')) paintMkPrev(); });
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-action]'); if (!b) return;
+  const act = b.dataset.action;
+  if (act === 'mk-list') sheetMkList();
+  else if (act === 'mk') sheetMk(b.dataset.id);
+  else if (act === 'mk-undo' && confirm('Desfazer esta conferência? O saldo volta ao que o Planner calculava antes dela.')) {
+    if (mkUndo(b.dataset.id)) { save(); render(); toast('Conferência desfeita'); }
+    sheetMkList();
+  }
+});
+document.addEventListener('submit', e => {
+  const f = e.target; if (!f.dataset || f.dataset.form !== 'mk') return;
+  e.preventDefault();
+  const r = mkRead(f), a = state.accounts.find(x => x.id === r.d.id); if (!a) return;
+  if (!r.ok) return toast('Digite o saldo que aparece no banco');
+  if (String(accBal(a)) !== r.d.seen) { f.elements.seen.value = accBal(a); paintMkPrev(); return toast('O saldo mudou: confira de novo antes de confirmar'); }
+  mkConfirm(a, r.bal); save(); render(); sheetMkList(); toast('Saldo conferido ✓');
+});
+
+// Extrato com lançamento de antes do saldo informado igual a um pagamento que descontou depois: é o mesmo?
+function dupAfterAnchor(acc, added) {
+  const A = state.paidAdj || {}, day = anchorDay(acc);
+  const movDate = (k, x) => x.pd || (x.wd || (x.of && (A['w:' + x.of] || {}).wd) || {}).date || (findEv(k) || {}).date || dayOfTs(x.at);
+  const used = new Set();
+  for (const t of added) {
+    if (t.matched || t.date > day) continue;
+    const hit = Object.entries(A).find(([k, x]) => !used.has(k) && adjActive(x, acc.baseAt) && anchorOf(x.acc).id === acc.id && Math.abs(x.amt - t.amount) < 0.01
+      && near(t.date, movDate(k, x), 3) && !state.tx.some(o => o.matched === k));
+    if (hit && confirm(`O extrato traz "${t.name}" de ${shortDate(t.date)} (${money(Math.abs(t.amount))}), de antes do saldo informado. É o mesmo lançamento que você registrou no Planner e que mexeu no saldo depois?\n\nOK = é o mesmo (o saldo é devolvido, sem contar duas vezes)\nCancelar = são diferentes`)) {
+      used.add(hit[0]); hit[1].at = Math.min(acc.baseAt, noonOf(t.date));
+      if (!hit[0].startsWith('w:')) t.matched = hit[0];
+    }
+  }
+}
 const accName = id => { const a = state.accounts.find(x => x.id === id); return a ? a.name : ''; };
 // cor do banco é dado (fica no style); tamanho e formato vêm da classe
 const bankDot = (bank, size = 10) => `<i class="bank-dot${size > 10 ? ' lg' : size < 10 ? ' sm' : ''}" style="background:${(BANKS[bank] || BANKS.outro).color}"></i>`;
 function accountTile(a) {
   return `<button class="item" data-action="edit-acc" data-id="${a.id}">
     <div class="ic" style="background:${(BANKS[a.bank] || BANKS.outro).color}1A;color:${(BANKS[a.bank] || BANKS.outro).color}">${ic('bank')}</div>
-    <div class="grow"><div class="t">${esc(a.name)}</div><div class="s">${a.balanceDate ? 'Saldo em ' + shortDate(a.balanceDate) : 'Saldo informado'}</div></div>
+    <div class="grow"><div class="t">${esc(a.name)}</div><div class="s">${mkWhen(a) || (a.balanceDate ? 'Saldo em ' + shortDate(a.balanceDate) : 'Saldo informado')}</div></div>
     <div class="v ${!a.noBase && accBal(a) < 0 ? 'neg' : ''}">${accBalTxt(a)}</div></button>`;
 }
 // Conta sem saldo inicial: mostra "não informado" (sem inventar valor)
@@ -433,7 +601,7 @@ function viewExt() {
           <div class="kv"><span class="grow">Pagamento de faturas</span><b>${money(s.fatura)}</b></div>
           ${s.own ? `<p class="note">Transferências entre suas contas ficam fora da soma: ${money(s.own)}</p>` : ''}`)}
         ${types.length ? card(`<div class="card-title">Saídas por tipo</div>${types.map(([k, v]) => `<div class="type-row"><span class="ico">${ic((TX_TYPES[k] || TX_TYPES.outros).icon)}</span><span class="grow"><span class="row"><span class="grow">${(TX_TYPES[k] || TX_TYPES.outros).name}</span><b>${money(v)}</b></span>${meterHtml(max ? Math.max(3, v / max * 100) : 0)}</span></div>`).join('')}`) : ''}
-        <div class="btns btns-flush"><button class="btn outline" data-action="import">${ic('upload')} Importar extrato</button></div>
+        <div class="btns btns-flush"><button class="btn outline" data-action="import">${ic('upload')} Importar extrato</button><button class="btn outline" data-action="mk-list">Conferir saldo</button></div>
       </div><div>
         <div class="section-title">Lançamentos</div>
         ${card(list.length ? Object.entries(groups).map(([d, l]) => dayHeader(d, l) + l.map(txRow).join('')).join('')
@@ -479,11 +647,11 @@ function formAccount(a = {}) {
   <form data-form="account"><input type="hidden" name="id" value="${a.id || ''}">
     ${field('Banco', `<select name="bank">${Object.entries(BANKS).map(([k, v]) => `<option value="${k}" ${k === bank ? 'selected' : ''}>${v.name}</option>`).join('')}</select>`)}
     ${field('Apelido da conta', `<input name="name" placeholder="Ex.: Itaú, Santander" value="${esc(a.name || '')}">`)}
-    <div class="fields2">
-      ${field('Saldo atual', `<input name="balance" inputmode="decimal" placeholder="0,00" value="${a.id && !a.noBase ? fmtInput(accBal(a)) : ''}">`, 'money')}
-      ${field('Saldo em', `<input name="balanceDate" type="date" value="${a.balanceDate || todayStr()}">`)}
+    ${a.id ? card(`<div class="kv"><span class="grow">Saldo no Planner</span><b>${accBalTxt(a)}</b></div>${mkWhen(a) ? `<p class="note">${mkWhen(a)}</p>` : ''}<button type="button" class="btn outline block mt-2" data-action="mk" data-id="${a.id}">Conferir saldo</button>`) : `<div class="fields2">
+      ${field('Saldo atual', '<input name="balance" inputmode="decimal" placeholder="0,00">', 'money')}
+      ${field('Saldo em', `<input name="balanceDate" type="date" value="${todayStr()}">`)}
     </div>
-    <p class="sheet-hint">Deixe o saldo em branco se ainda não souber: a conta fica com saldo não informado até você preencher. Ao importar um extrato, o saldo é atualizado automaticamente com o saldo final do arquivo.</p>
+    <p class="sheet-hint">Deixe o saldo em branco se ainda não souber: a conta fica com saldo não informado até você preencher. Ao importar um extrato, o saldo é atualizado automaticamente com o saldo final do arquivo.</p>`}
     <div class="btns">${a.id ? `<button type="button" class="btn danger" data-action="del-acc" data-id="${a.id}">Excluir</button><button type="button" class="btn outline" data-action="import" data-id="${a.id}">Importar</button>` : ''}<button class="btn primary">Salvar</button></div>
   </form>`);
 }
@@ -577,7 +745,7 @@ function confirmImport() {
   if (last) ui.extYm = ymOf(last);
   render();
   const fut = p.res.txs.filter(t => t.date > todayStr()).length;
-  toast(`${r.added} lançamentos importados${r.skipped ? `, ${r.skipped} já existiam` : ''}${r.matched ? `, ${r.matched} contas marcadas como pagas` : ''}${fut ? `, ${fut} futuros ficaram de fora` : ''}`);
+  toast(`${r.added} lançamentos importados${r.skipped ? `, ${r.skipped} já existiam` : ''}${r.matched ? `, ${r.matched} contas marcadas como pagas` : ''}${fut ? `, ${fut} futuros ficaram de fora` : ''}${p.res.balance == null && !acc.noBase ? '. O arquivo não traz saldo: confira o saldo desta conta' : ''}`);
 }
 
 // ================= Faturas de cartão de crédito =================

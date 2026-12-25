@@ -44,7 +44,7 @@ function asAnswer(id) {
     return { title: !state.cards.length ? 'Nenhum cartão cadastrado' : rows.length ? 'Próxima fatura de cada cartão' : 'Nenhuma fatura em aberto', period: `${cap(monthLabel(ym))} a ${monthLabel(ymAdd(ym, 2))}`, rows, go: ['cards', 'Abrir Cartões'] };
   }
   if (id === 'balance') {
-    const rows = hasAccounts() ? state.accounts.map(a => asRow(a.name, a.noBase ? 'não informado' : accBal(a))) : [];
+    const rows = hasAccounts() ? state.accounts.map(a => asRow(a.name, a.noBase ? 'não informado' : accBal(a), mkWhen(a))) : [];
     return { title: 'Saldo disponível nas contas', period: `agora (${fmtDay(t)})`, rows, total: totalBalance(), totalLabel: 'Total', note: state.accounts.some(a => a.noBase) ? 'Conta com saldo não informado entra no total só com o que foi registrado nela.' : '', go: ['@accounts', 'Abrir Contas bancárias'] };
   }
   if (id === 'mp') {
@@ -115,7 +115,7 @@ function asPick(key) {
   AS.flow = { step: 'via', key };
 }
 const asEv = () => AS.flow && AS.flow.key ? findEv(AS.flow.key) : null;
-const asOpts = f => ({ via: f.via, acc: f.acc || null, pd: todayStr(), card: f.via === 'credito' ? f.card || null : null });
+const asOpts = f => ({ via: f.via, acc: f.acc || null, pd: todayStr(), card: f.via === 'credito' ? f.card || null : null, inc: f.inc });
 function asFlowHtml() {
   const f = AS.flow; if (!f) return '';
   const cancel = `<button class="btn ghost" data-as="cancel">Cancelar</button>`;
@@ -133,6 +133,7 @@ function asFlowHtml() {
   if (f.step === 'via') return choice('Como você pagou?', 'via', Object.entries(VIA).filter(([k]) => k !== 'credito' || (ev.type !== 'card' && state.cards.length)));
   if (f.step === 'acc') return choice(f.via === 'credito' ? 'De qual banco é o cartão?' : 'De qual banco saiu?', 'acc', state.accounts.map(a => [a.id, esc(a.name)]));
   if (f.step === 'card') return choice('Qual cartão?', 'card', cardsForAcc(f.acc).map(c => [c.id, esc(c.name)]));
+  if (f.step === 'inc') return choice('Já estava no saldo informado hoje?', 'inc', [['1', 'Sim, já estava'], ['0', 'Não, foi depois']]);
   if (f.step === 'sum') {
     const o = asOpts(f), where = o.via === 'credito' ? (state.cards.find(c => c.id === o.card) || {}).name : accName(o.acc);
     return card(`<h2 class="as-h" tabindex="-1">Confira antes de confirmar</h2>
@@ -151,12 +152,16 @@ function asStep(name, v) {
   if (name === 'via') { f.via = v; f.card = null; f.step = hasAccounts() ? 'acc' : v === 'credito' ? 'card' : 'sum'; }
   else if (name === 'acc') { f.acc = v; f.step = f.via === 'credito' ? 'card' : 'sum'; }
   else if (name === 'card') { f.card = v; f.step = 'sum'; }
+  else if (name === 'inc') { f.inc = v === '1'; f.step = 'sum'; return; }
+  const ev = asEv(); // mesmo dia do saldo informado: perguntar antes do resumo
+  if (f.step === 'sum' && f.via !== 'credito' && ev && inAnchor(f.acc || ev.accountId, todayStr()) === 'ask') f.step = 'inc';
 }
 function asBack() {
   const f = AS.flow; if (!f) return;
   if (f.step === 'via') { AS.flow = null; asPayStart(''); }
   else if (f.step === 'acc') f.step = 'via';
   else if (f.step === 'card') f.step = hasAccounts() ? 'acc' : 'via';
+  else if (f.step === 'inc') f.step = hasAccounts() ? 'acc' : 'via';
 }
 function asConfirm() {
   const f = AS.flow; if (!f || f.step !== 'sum') return; // toque repetido: o fluxo já foi consumido
@@ -215,7 +220,7 @@ document.addEventListener('click', e => {
   const a = b.dataset.as;
   if (a === 'ask') asAsk(b.dataset.q);
   else if (a === 'pick') asPick(b.dataset.key);
-  else if (a === 'via' || a === 'acc' || a === 'card') asStep(a, b.dataset.v);
+  else if (a === 'via' || a === 'acc' || a === 'card' || a === 'inc') asStep(a, b.dataset.v);
   else if (a === 'back') asBack();
   else if (a === 'edit') { if (AS.flow) AS.flow.step = 'via'; }
   else if (a === 'cancel') { AS.flow = null; AS.msgs.push({ ans: { title: 'Cancelado', period: '', rows: [], note: 'Nada foi alterado.' } }); }

@@ -41,7 +41,8 @@ document.addEventListener('input', e => {
 function sheetAccounts() {
   openSheet(`${sheetHead('Contas bancárias')}
     ${card(`${state.accounts.map(accountTile).join('') || emptyState('bank', 'Nenhuma conta cadastrada', 'Cadastre suas contas para ver o saldo de cada banco e importar o extrato.')}`)}
-    <div class="btns"><button class="btn outline" data-action="new-acc">+ Adicionar conta</button><button class="btn primary" data-action="import">Importar extrato</button></div>`);
+    ${hasAccounts() ? '<button class="btn primary block mt-2" data-action="mk-list">Conferir saldo</button>' : ''}
+    <div class="btns"><button class="btn outline" data-action="new-acc">+ Adicionar conta</button><button class="btn outline" data-action="import">Importar extrato</button></div>`);
 }
 
 // ================= Foto de perfil =================
@@ -284,13 +285,13 @@ function addRide(r) {
   const old = state.entries.find(x => x.id === en.id);
   if (old) { // corrida já paga: refaz o ajuste de saldo com o valor novo
     const key = 'e:' + old.id, ev = x => ({ key, kind: 'expense', amount: x.amount, accountId: x.accountId, date: x.date }), was = !!state.paid[key];
-    const po = was ? payOpts(key) : null;
+    const po = was ? payOpts(key) : null, inc = r.inc || (old.date === en.date && wasIn(key));
     if (was) setPaid(ev(old), false);
     Object.assign(old, en);
-    if (was && !old.cardId) setPaid(ev(old), true, po);
+    if (was && !old.cardId) setPaid(ev(old), true, { ...po, inc });
   } else {
     state.entries.push(en);
-    if (!en.cardId && en.date <= todayStr()) setPaid({ key: 'e:' + en.id, kind: 'expense', amount: en.amount, accountId: null, date: en.date }, true);
+    if (!en.cardId && en.date <= todayStr()) setPaid({ key: 'e:' + en.id, kind: 'expense', amount: en.amount, accountId: null, date: en.date }, true, { inc: r.inc });
   }
   save();
   return en;
@@ -347,7 +348,7 @@ document.addEventListener('submit', e => {
     save(); closeSheet(); render(); return toast('Ajustes salvos');
   }
   const amount = posMoney(d.amount, 'o valor da corrida'); if (amount === null) return;
-  addRide({ id: d.id || null, amount, app: d.app, who: d.who, date: d.date, cardId: d.cardId });
+  addRide({ id: d.id || null, amount, app: d.app, who: d.who, date: d.date, cardId: d.cardId, inc: incOf(d) });
   closeSheet(); render(); toast('Corrida registrada');
 }, true);
 
@@ -504,7 +505,7 @@ function sheetPay(ev, edit = false) {
 }
 function payFormOpts(f) {
   const d = Object.fromEntries(new FormData(f));
-  return { d, o: { via: d.via, acc: d.acc || null, pd: d.pd || todayStr(), card: d.via === 'credito' ? d.card || null : null } };
+  return { d, o: { via: d.via, acc: d.acc || null, pd: d.pd || todayStr(), card: d.via === 'credito' ? d.card || null : null, inc: incOf(d) } };
 }
 function fillPayCards(sel) {
   const f = $('#pay-form'); if (!f) return;
@@ -534,12 +535,14 @@ function withdrawals() {
     .sort((a, b) => b.date.localeCompare(a.date));
 }
 function delWithdrawal(id) { const A = state.paidAdj || {}; for (const k of Object.keys(A)) if (k === 'w:' + id || k.startsWith('w:' + id + ':')) delete A[k]; }
-function putWithdrawal(id, from, date, total, to) {
+function putWithdrawal(id, from, date, total, to, inc = {}) {
+  const A = state.paidAdj ||= {}, keep = {}; // editar sem mudar a data: o que já estava no saldo continua
+  if (A['w:' + id] && A['w:' + id].wd.date === date) for (const k in A) if ((k === 'w:' + id || k.startsWith('w:' + id + ':')) && wasIn(k)) keep[A[k].acc] = true;
   delWithdrawal(id); // editar = desfaz a retirada inteira e grava de novo
-  const A = state.paidAdj ||= {}, when = date > todayStr() ? { on: date, pending: true } : { at: Date.now() };
+  const when = acc => date > todayStr() ? { on: date, pending: true } : { at: atFor(acc, date, keep[acc] || inc['inc_' + acc] === '1') };
   const sum = round2(Object.values(to).reduce((s, v) => s + v, 0));
-  A['w:' + id] = { amt: -sum, acc: from, ...when, wd: { date, total, to } };
-  for (const [acc, v] of Object.entries(to)) A[`w:${id}:${acc}`] = { amt: v, acc, ...when, of: id };
+  A['w:' + id] = { amt: -sum, acc: from, ...when(from), wd: { date, total, to } };
+  for (const [acc, v] of Object.entries(to)) A[`w:${id}:${acc}`] = { amt: v, acc, ...when(acc), of: id };
 }
 function mpMonth(ym) {
   const ids = new Set(mpAccs().map(a => a.id)), A = state.paidAdj || {};
@@ -604,7 +607,7 @@ function paintWdPrev() {
   if (r.err) { box.innerHTML = r.sum || r.total ? `<p class="small neg">${r.err}</p>` : ''; return; }
   const orig = state.paidAdj, accs = state.accounts, before = accs.map(a => accBal(a));
   state.paidAdj = JSON.parse(JSON.stringify(orig || {}));
-  let after; try { putWithdrawal(r.d.id || '_prev', r.d.from, todayStr(), r.total, r.to); after = accs.map(a => accBal(a)); } finally { state.paidAdj = orig; }
+  let after; try { putWithdrawal(r.d.id || '_prev', r.d.from, r.d.date > todayStr() ? todayStr() : r.d.date, r.total, r.to, r.d); after = accs.map(a => accBal(a)); } finally { state.paidAdj = orig; }
   const lines = accs.map((a, i) => Math.abs(before[i] - after[i]) >= 0.005 ? `<div class="small">${esc(a.name)}: ${a.noBase ? 'não informado' : `${money(before[i])} → <b>${money(after[i])}</b>`}</div>` : '').join('');
   box.innerHTML = `<div class="pay-prev">${lines}<div class="small">Total das suas contas: ${money(round2(before.reduce((s, v) => s + v, 0)))} (não muda)</div></div>
     ${r.total - r.sum >= 0.005 ? `<p class="note">${money(round2(r.total - r.sum))} não distribuído fica no Mercado Pago.</p>` : ''}`;
@@ -630,7 +633,7 @@ document.addEventListener('submit', e => {
     save(); closeSheet(); render(); return toast(d.edit ? 'Pagamento atualizado' : o.via === 'credito' ? 'Pago no crédito ✓ (entra na fatura)' : 'Pago ✓');
   }
   const r = wdRead(f); if (r.err) return toast(r.err);
-  putWithdrawal(r.d.id || uid(), r.d.from, r.d.date || todayStr(), r.total, r.to);
+  putWithdrawal(r.d.id || uid(), r.d.from, r.d.date || todayStr(), r.total, r.to, r.d);
   save(); closeSheet(); render(); toast(r.d.id ? 'Retirada atualizada' : 'Retirada registrada');
 });
 
@@ -700,29 +703,30 @@ function sheetWork(id) {
 }
 function wkRead(f) {
   const d = Object.fromEntries(new FormData(f));
-  return { id: d.id, acc: d.acc, amount: parseMoney(d.amount), date: d.date || todayStr(), name: (d.client || '').trim(), via: d.via, ext: (d.ext || '').trim(), note: (d.note || '').trim(), other: d.other };
+  return { id: d.id, acc: d.acc, amount: parseMoney(d.amount), date: d.date || todayStr(), name: (d.client || '').trim(), via: d.via, ext: (d.ext || '').trim(), note: (d.note || '').trim(), other: d.other, inc: incOf(d) };
 }
 function saveWork(d, link) {
   const old = d.id && state.entries.find(e => e.id === d.id);
   const work = { via: d.via, ...(d.note ? { note: d.note } : {}), ...(d.ext ? { ext: d.ext } : {}), ...(old && old.work && old.work.notDup ? { notDup: old.work.notDup } : {}) };
   if (link && link.kind === 'ev') { // é a mesma receita já registrada: completa ela, sem criar outra
     const ev = findEv(link.id); if (!ev) return;
-    if (ev.type === 'entry') { const tgt = state.entries.find(e => e.id === ev.ref); tgt.work = work; if (!ev.paid) setPaid(ev, true); }
-    else if (!ev.paid) setPaid(ev, true);
+    if (ev.type === 'entry') state.entries.find(e => e.id === ev.ref).work = work;
+    if (!ev.paid) setPaid(ev, true, { pd: d.date, inc: d.inc });
     if (old) forgetWork(old.id);
     return;
   }
   let en = old;
   if (old) { // editar: desfaz o efeito uma vez e refaz com os dados novos
     const key = 'e:' + old.id, adj = (state.paidAdj || {})[key], recon = adj && adj.recon;
+    const inc = d.inc || (old.date === d.date && wasIn(key));
     if (!recon) setPaid({ key, kind: 'income', amount: old.amount, accountId: old.accountId, date: old.date }, false);
     Object.assign(old, { name: d.name, amount: d.amount, date: d.date, accountId: d.acc, work });
-    if (!recon) setPaid({ key, kind: 'income', amount: old.amount, accountId: old.accountId, date: old.date }, true);
+    if (!recon) setPaid({ key, kind: 'income', amount: old.amount, accountId: old.accountId, date: old.date }, true, { inc });
   } else {
     en = { id: uid(), kind: 'income', name: d.name, amount: d.amount, date: d.date, category: 'salario', accountId: d.acc, work };
     state.entries.push(en);
     if (link && link.kind === 'tx') { const t = state.tx.find(x => x.id === link.id); if (t) linkTx(en, t); }
-    else setPaid({ key: 'e:' + en.id, kind: 'income', amount: en.amount, accountId: en.accountId, date: en.date }, true);
+    else setPaid({ key: 'e:' + en.id, kind: 'income', amount: en.amount, accountId: en.accountId, date: en.date }, true, { inc: d.inc });
   }
   if (d.other && en.work) { // confirmado como outro pagamento: não perguntar de novo sobre esses
     const c = workCandidates(d, en.id).filter(x => x.kind === 'tx').map(x => x.id);

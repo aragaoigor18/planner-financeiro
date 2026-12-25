@@ -153,9 +153,12 @@ function mergeStates(local, remote) {
   }
   // contas: a abertura (saldo informado/extrato) mais nova vale, mesmo que o outro lado tenha mudado só o apelido
   const allAcc = [...(local.accounts || []), ...(remote.accounts || [])];
+  const stamp = o => Math.max(o.baseAt || 0, o.undoAt || 0); // conferência desfeita também é uma mudança nova
   out.accounts = out.accounts.map(a => {
-    const best = allAcc.filter(o => o.id === a.id).sort((x, y) => (y.baseAt || 0) - (x.baseAt || 0))[0];
-    return best && (best.baseAt || 0) > (a.baseAt || 0) ? { ...a, base: best.base, baseAt: best.baseAt, balanceDate: best.balanceDate } : a;
+    const best = allAcc.filter(o => o.id === a.id).sort((x, y) => stamp(y) - stamp(x))[0];
+    if (!best || stamp(best) <= stamp(a)) return a;
+    const { noBase, ...rest } = a;
+    return { ...rest, base: best.base, baseAt: best.baseAt, balanceDate: best.balanceDate, ...(best.noBase ? { noBase: true } : {}), ...(best.undoAt ? { undoAt: best.undoAt } : {}) };
   });
   const pickKey = (L, R, stampKey, key, o) => {
     const sl = TL[stampKey] || 0, sr = TR[stampKey] || 0;
