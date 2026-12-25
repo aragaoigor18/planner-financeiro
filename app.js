@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.1.53 · conferência de fatura';
+const APP_VERSION = '1.1.54 · parcelas já pagas';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -171,9 +171,11 @@ function invoiceYmFor(c, date) {
   for (let i = 0; i < 4; i++) { if (date <= cardClosing(c, ym)) return ym; ym = ymAdd(ym, 1); }
   return ym;
 }
+// Mês da parcela 1: o informado (e.first) ou o do fechamento, mais invShift (fatura movida de mês)
+const firstYm = (e, c) => e.first || ymAdd(invoiceYmFor(c, e.date), e.invShift || 0);
 function installmentsOf(e, c) {
   const n = Math.max(1, e.installments || 1), cents = Math.round(e.amount * 100);
-  const base = Math.floor(cents / n), rest = cents - base * n, first = ymAdd(invoiceYmFor(c, e.date), e.invShift || 0); // invShift: fatura movida de mês
+  const base = Math.floor(cents / n), rest = cents - base * n, first = firstYm(e, c);
   return Array.from({ length: n }, (_, i) => ({ ym: ymAdd(first, i), amount: (base + (i === 0 ? rest : 0)) / 100, n: i + 1, of: n }));
 }
 function invoice(c, ym) {
@@ -183,15 +185,19 @@ function invoice(c, ym) {
   for (const e of state.entries) {
     if (e.cardId !== c.id) continue;
     const n = e.installments || 1, close = t => Math.abs(toDate(t.date) - toDate(e.date)) <= 3 * 864e5;
-    if (pool.length && n === 1) { // já veio na fatura importada?
+    if (e.first) { // parcelas corrigidas: a compra substitui a linha importada/prevista, qualquer que seja a numeração do banco
+      const i = impd.findIndex(x => !taken.has(x) && pcSame(x, e));
+      if (i >= 0) { const [x] = impd.splice(i, 1), j = pool.indexOf(x.e); if (j >= 0) pool.splice(j, 1); }
+    } else if (pool.length && n === 1) { // já veio na fatura importada?
       const i = pool.findIndex(t => Math.abs(t.amount - e.amount) < 0.01 && close(t));
       if (i >= 0) { pool[i].man = e; pool.splice(i, 1); continue; } // man: a conferência da fatura usa a compra lançada
     }
-    if (n > 1 && installmentsOf(e, c).some(p => p.ym === ym)) { // parcelada lançada inteira × parcela importada ou prevista
+    if (!e.first && n > 1 && installmentsOf(e, c).some(p => p.ym === ym)) { // parcelada lançada inteira × parcela importada ou prevista
       const x = impd.find(x => !taken.has(x) && x.p.of === n && Math.abs(x.e.amount - e.amount) < 0.01 * n && close(x.e));
       if (x) { taken.add(x); x.e.man = e; continue; }
     }
-    for (const p of installmentsOf(e, c)) if (p.ym === ym) items.push({ e, p });
+    // parcela já paga fora do app: só aparece em fatura marcada como paga (não cobra nem ocupa limite de novo)
+    for (const p of installmentsOf(e, c)) if (p.ym === ym && (p.n > (e.paidN || 0) || state.paid[`c:${c.id}:${ym}`])) items.push({ e, p });
   }
   items.push(...impd);
   items.sort((a, b) => b.e.date.localeCompare(a.e.date));
@@ -683,7 +689,8 @@ function viewCards() {
       ${inv.total > 0 ? `<button class="btn primary" data-action="toggle-inv" data-key="${inv.key}">${inv.paid ? 'Desmarcar' : 'Marcar paga'}</button>` : ''}
       <button class="btn outline" data-action="edit-card" data-id="${c.id}">Editar cartão</button>
     </div>
-    ${inv.paid ? '' : `<button class="btn outline block mt-2" data-action="fat" data-id="${c.id}" data-ym="${ym}">Conferir fatura</button>`}`);
+    ${inv.paid ? '' : `<button class="btn outline block mt-2" data-action="fat" data-id="${c.id}" data-ym="${ym}">Conferir fatura</button>`}
+    ${pcList(c.id).length ? `<button class="btn outline block mt-2" data-action="pc-hist" data-id="${c.id}">Correções de parcelas</button>` : ''}`);
   // 2) Limite com barra de uso
   const limitCard = card(`<div class="row"><span class="grow sum-lbl">Limite disponível</span><b class="lim-v">${c.limit ? money(c.limit - used) : '—'}</b></div>
     ${c.limit ? `<span class="meter lim-meter ${limLevel(used, c.limit)}"><i style="width:${pct}%"></i></span><div class="note">Usado ${money(used)} de ${money(c.limit)}${used > c.limit ? ' · acima do limite' : used >= c.limit * 0.9 ? ' · perto do limite' : ''}</div>` : `<div class="note">Informe o limite em Editar cartão para acompanhar quanto ainda dá para usar.</div>`}`);
@@ -774,7 +781,7 @@ function viewProfile() {
 function openSheet(html) {
   $('#sheet-root').innerHTML = `<div class="overlay" data-action="close-sheet"><div class="sheet"><div class="grab"></div>${html}</div></div>`;
   const f = $('#sheet-root input:not([type=hidden])'); if (f && matchMedia('(min-width:900px)').matches) f.focus();
-  if (typeof paintMk === 'function') paintMk();
+  if (typeof paintMk === 'function') paintMk(); const fm = $('#sheet-root form[data-form="entry"]'); if (fm) paintPcNew(fm);
 }
 // Fechar a folha redesenha a tela se chegaram dados da nuvem enquanto ela estava aberta
 const closeSheet = () => { $('#sheet-root').innerHTML = ''; if (ui.renderPending && !ui.gate && !(typeof lk !== 'undefined' && lk.locked)) render(); };
@@ -800,6 +807,7 @@ function formEntry(kind, e = {}, preset = {}) {
       ${field('Pagar com', `<select name="payWith" data-toggle-inst>${opts}</select>`)}
       ${field('Parcelas', `<select name="installments" ${cardSel ? '' : 'disabled'}>${Array.from({ length: 24 }, (_, i) => `<option ${(e.installments || 1) === i + 1 ? 'selected' : ''} value="${i + 1}">${i + 1}x</option>`).join('')}</select>`)}
     </div>`}
+    ${inc ? '' : e.id ? (e.cardId ? `<button type="button" class="btn outline block mt-2" data-action="pc" data-id="${e.id}">Corrigir parcelas</button>` : '') : pcFields()}
     <div class="field-lbl">Categoria</div>
     ${catChips(inc ? INC_CATS : EXP_CATS, e.category || (inc ? 'outros' : 'mercado'))}
     ${inc ? '' : `<p class="sheet-hint">No cartão, a compra entra na fatura certa conforme o dia de fechamento. Fora do cartão, desconta do saldo se a data já passou.</p>`}
@@ -1083,6 +1091,14 @@ document.addEventListener('submit', e => {
     const pw = d.payWith || '';
     if (pw.startsWith('a:')) en.accountId = pw.slice(2); else if (pw) { en.cardId = pw; en.installments = +d.installments || 1; }
     if (d.fat != null) en.inMark = d.fat === '1';
+    const card = state.cards.find(x => x.id === en.cardId);
+    if (card && !old && (d.first || +d.paidN !== 0)) { // primeira fatura / já pagas informadas na compra nova
+      const first = d.first || firstYm(en, card), paidN = Number(d.paidN || 0), err = pcCheck(card, en.date, en.installments, first, paidN, firstYm(en, card));
+      if (err) return toast(err);
+      Object.assign(en, { first, paidN, invShift: monthsBetween(invoiceYmFor(card, en.date), first) });
+    }
+    if (old && old.paidN && old.paidN >= en.installments) return toast(`Esta compra tem ${old.paidN} parcelas já pagas: ajuste em "Corrigir parcelas" antes`);
+    if (old && old.first && (old.date !== en.date || old.cardId !== en.cardId)) { delete old.first; delete old.paidN; delete old.invShift; toast('Data ou cartão mudou: confira as parcelas em "Corrigir parcelas"'); }
     const evOf = x => ({ key: 'e:' + x.id, kind: x.kind, amount: x.amount, accountId: x.accountId, date: x.date });
     let inc = incOf(d);
     if (old) {

@@ -435,6 +435,167 @@ function mkUndo(id) {
   state.paidAdj['m:' + id] = { amt: 0, acc: m.acc, at: m.at, mk: { ...m.mk, undoAt: a.undoAt } };
   return true;
 }
+// ---------- Parcelas já pagas / primeira fatura (v54) ----------
+// Na compra (entries): first = mês da parcela 1, paidN = já pagas fora do app. Histórico em paidAdj['pc:<id>']
+// = { amt: 0, at, pc: { card, entry, name, created, before, after, undoAt? } }: não mexe em saldo.
+// Linha importada/prevista que é a mesma compra: mesma quantidade, mesmo total e data (±3 dias)
+const pcSame = (x, e) => { const n = e.installments || 1; return x.p.of === n && Math.abs(x.e.amount - e.amount) < 0.01 * n && Math.abs(toDate(x.e.date) - toDate(e.date)) <= 3 * 864e5; };
+const pcRange = (date, cur) => { const a = ymOf(date), b = ymAdd(a, 3); return [cur < a ? cur : a, cur > b ? cur : b]; };
+function pcCheck(c, date, n, first, paidN, cur) {
+  if (!Number.isInteger(paidN) || paidN < 0) return 'Parcelas já pagas: digite um número inteiro';
+  if (paidN >= n) return `Já pagas precisa ser menor que o total de parcelas (${n})`;
+  const [lo, hi] = pcRange(date, cur);
+  if (first < lo || first > hi) return `A primeira fatura precisa ficar entre ${monthYear(lo)} e ${monthYear(hi)}`;
+  for (let k = 0; k < paidN; k++) {
+    const ym = ymAdd(first, k);
+    if (ym >= openInvoiceYm(c) && !state.paid[`c:${c.id}:${ym}`]) return `A parcela ${k + 1} cairia em ${monthYear(ym)}, que ainda está em aberto: não conta como já paga`;
+  }
+  return null;
+}
+function pcWarn(c, n, first, paidN) {
+  const open = [], paid = [];
+  for (let k = paidN; k < n; k++) {
+    const ym = ymAdd(first, k);
+    if (state.paid[`c:${c.id}:${ym}`]) paid.push(k + 1); else if (ym < openInvoiceYm(c)) open.push(k + 1);
+  }
+  return (open.length ? `<p class="note">Atenção: parcela ${open.join(', ')} cai em fatura passada que não está paga.</p>` : '')
+    + (paid.length ? `<p class="note">Parcela ${paid.join(', ')} cai em fatura já paga: não é cobrada de novo e o saldo não muda.</p>` : '');
+}
+// Antes × depois: calcula com a compra no lugar e devolve o estado como estava (nada é salvo)
+function pcPreview(c, base, after) {
+  const n = base.installments || 1, a = firstYm(base, c), b = firstYm(after, c), months = [];
+  for (let ym = ymAdd(a < b ? a : b, -1), end = ymAdd(a > b ? a : b, n + 1); ym <= end; ym = ymAdd(ym, 1)) months.push(ym);
+  const mine = x => x.e.id === base.id || (!!x.imp && pcSame(x, base));
+  const shot = entry => {
+    const saved = state.entries;
+    if (entry) state.entries = saved.some(x => x.id === entry.id) ? saved.map(x => x.id === entry.id ? entry : x) : [...saved, entry];
+    try {
+      return { used: cardUsed(c), m: months.map(ym => { const i = invoice(c, ym); return { total: i.total, semDet: i.mk ? i.semDet : null, p: i.items.filter(mine).map(x => `${x.p.n}/${x.p.of} de ${money(x.p.amount)}`).join(', ') }; }) };
+    } finally { state.entries = saved; }
+  };
+  const A = shot(null), B = shot(after), arrow = (x, y) => x === y ? x : `${x} → <b>${y}</b>`;
+  const rows = months.map((ym, i) => {
+    const x = A.m[i], y = B.m[i];
+    if (!x.p && !y.p) return '';
+    return `<div class="kv"><span class="grow"><b>${monthYear(ym)}</b></span></div>
+      <p class="note mt-0">Parcela: ${arrow(x.p || 'nenhuma', y.p || 'nenhuma')}<br>Fatura: ${arrow(money(x.total), money(y.total))}${y.semDet != null ? `<br>${semDetLabel(y.semDet)}: ${arrow(signed(x.semDet), signed(y.semDet))}` : ''}</p>`;
+  }).join('');
+  return card(`<div class="card-title">Prévia</div>${rows}${c.limit ? `<div class="sep"></div><div class="kv"><span class="grow">Limite disponível</span></div><p class="note mt-0">${arrow(money(c.limit - A.used), money(c.limit - B.used))}</p>` : ''}`);
+}
+// Compra nova: os dois campos no próprio formulário
+const pcFields = () => `<div id="inst-box" hidden>
+  ${field('Primeira fatura', '<select name="first"></select>')}
+  ${field('Parcelas já pagas', '<input name="paidN" inputmode="numeric" pattern="[0-9]*" value="0">')}
+<div id="inst-prev"></div></div>`;
+function paintPcNew(f) {
+  const box = f.querySelector('#inst-box'); if (!box) return;
+  const d = Object.fromEntries(new FormData(f)), c = state.cards.find(x => x.id === d.payWith);
+  box.hidden = !c || !d.date; if (box.hidden) return;
+  const auto = invoiceYmFor(c, d.date), [lo, hi] = pcRange(d.date, auto), sel = f.elements.first, v = sel.value;
+  let o = `<option value="">Automática: ${monthYear(auto)}</option>`;
+  for (let ym = lo; ym <= hi; ym = ymAdd(ym, 1)) o += `<option value="${ym}">${monthYear(ym)}</option>`;
+  sel.innerHTML = o; sel.value = v; if (sel.selectedIndex < 0) sel.value = '';
+  const prev = f.querySelector('#inst-prev'), amount = parseMoney(d.amount), paidN = Number(d.paidN || 0);
+  if ((!sel.value && !paidN) || !(amount > 0)) { prev.innerHTML = ''; return; }
+  const n = +d.installments || 1, first = sel.value || auto, err = pcCheck(c, d.date, n, first, paidN, auto);
+  const base = { id: 'novo', kind: 'expense', name: d.name, amount, date: d.date, category: d.category, cardId: c.id, accountId: null, installments: n };
+  prev.innerHTML = err ? `<p class="note">${err}</p>` : pcWarn(c, n, first, paidN) + pcPreview(c, base, { ...base, first, paidN });
+}
+// Folha "Corrigir parcelas": compra lançada ou linha importada (que vira compra, sem alterar a linha)
+let pcCtx = null;
+const pcList = (cardId, entry) => Object.entries(state.paidAdj || {}).filter(([k, x]) => k.startsWith('pc:') && x && x.pc && x.pc.card === cardId && (!entry || x.pc.entry === entry))
+  .map(([key, x]) => ({ key, ...x })).sort((a, b) => b.at - a.at);
+function pcHistory(list) {
+  const latest = new Set(), lab = v => `${v.first ? monthYear(v.first) : 'automática'}, ${v.paidN || 0} já pagas`;
+  return list.length ? card(`<div class="card-title">Histórico de correções</div>${list.map(m => {
+    const can = !latest.has(m.pc.entry) && !m.pc.undoAt; latest.add(m.pc.entry);
+    return `<div class="kv"><span class="grow">${esc(m.pc.name)}</span>${m.pc.undoAt ? '<span class="badge">desfeito</span>' : ''}</div>
+      <p class="note mt-0">${shortDate(dayOfTs(m.at))} às ${hm(m.at)}<br>Antes: ${m.pc.created ? 'como veio do banco' : lab(m.pc.before)}<br>Depois: primeira em ${lab(m.pc.after)}</p>
+      ${can ? `<button type="button" class="btn outline block mt-2" data-action="pc-undo" data-id="${m.key}">Desfazer esta correção</button>` : ''}`;
+  }).join('')}`) : '';
+}
+function sheetPc(src, id) {
+  let base, created = false, first, paidN, c;
+  if (src === 'line') {
+    const t = state.cardTx.find(x => x.id === id); c = t && state.cards.find(x => x.id === t.cardId); if (!c) return;
+    base = { id: uid(), kind: 'expense', name: t.name, amount: round2(t.amount * t.of), date: t.date, category: t.category || 'outros', cardId: c.id, accountId: null, installments: t.of, inMark: true };
+    created = true; first = ymAdd(t.ym, 1 - t.n); paidN = Math.max(0, t.n - 1); base.first = first; base.paidN = paidN;
+  } else {
+    base = state.entries.find(x => x.id === id); c = base && state.cards.find(x => x.id === base.cardId); if (!c) return;
+    first = firstYm(base, c); paidN = base.paidN || 0;
+  }
+  pcCtx = { src, id, base: { ...base }, created, cur: first };
+  const [lo, hi] = pcRange(base.date, first);
+  let o = '';
+  for (let ym = lo; ym <= hi; ym = ymAdd(ym, 1)) o += `<option value="${ym}" ${ym === first ? 'selected' : ''}>${monthYear(ym)}</option>`;
+  openSheet(`${sheetHead('Corrigir parcelas')}
+    <form data-form="pc" id="pc-form">
+      <p class="sheet-hint"><b>${esc(base.name)}</b> · ${esc(c.name)} · ${base.installments || 1}x · total ${money(base.amount)} · compra em ${shortDate(base.date)} (a data não muda).</p>
+      ${field('Primeira fatura', `<select name="first">${o}</select>`)}
+      ${field('Parcelas já pagas', `<input name="paidN" inputmode="numeric" pattern="[0-9]*" value="${paidN}">`)}
+      <div id="pc-prev"></div>
+      <div class="btns"><button type="button" class="btn outline" data-action="close-sheet">Cancelar</button><button class="btn primary">Confirmar</button></div>
+    </form>${created ? '' : pcHistory(pcList(c.id, base.id))}`);
+  paintPc();
+}
+function pcRead(f) {
+  const d = Object.fromEntries(new FormData(f)), { base, cur } = pcCtx, c = state.cards.find(x => x.id === base.cardId);
+  const n = base.installments || 1, first = d.first, paidN = Number(String(d.paidN).trim() || 0);
+  return { c, n, first, paidN, err: pcCheck(c, base.date, n, first, paidN, cur) };
+}
+function paintPc() {
+  const f = $('#pc-form'); if (!f || !pcCtx) return;
+  const r = pcRead(f), { base } = pcCtx;
+  $('#pc-prev').innerHTML = r.err ? `<p class="note">${r.err}</p>`
+    : pcWarn(r.c, r.n, r.first, r.paidN) + pcPreview(r.c, base, { ...base, first: r.first, paidN: r.paidN });
+}
+function pcApply(f) {
+  const r = pcRead(f), { base, created } = pcCtx;
+  if (r.err) return toast(r.err);
+  if (created ? !state.cardTx.some(t => t.id === pcCtx.id) : !state.entries.some(x => x.id === pcCtx.id)) return toast('Esta compra mudou: abra de novo');
+  const shift = monthsBetween(invoiceYmFor(r.c, base.date), r.first);
+  const e = created ? { ...base } : state.entries.find(x => x.id === pcCtx.id);
+  if (r.first === pcCtx.cur && r.paidN === (base.paidN || 0)) return toast('Nada mudou');
+  const before = { first: e.first, paidN: e.paidN, invShift: e.invShift };
+  Object.assign(e, { first: r.first, paidN: r.paidN, invShift: shift });
+  if (created) state.entries.push(e);
+  (state.paidAdj ||= {})['pc:' + uid()] = { amt: 0, acc: null, at: Date.now(), pc: { card: r.c.id, entry: e.id, name: e.name, created, before, after: { first: r.first, paidN: r.paidN } } };
+  pcCtx = null; save(); render(); closeSheet(); toast('Parcelas corrigidas ✓');
+}
+function pcUndo(key) {
+  const m = (state.paidAdj || {})[key]; if (!m || !m.pc || m.pc.undoAt || pcList(m.pc.card, m.pc.entry)[0].key !== key) return false;
+  if (m.pc.created) state.entries = state.entries.filter(x => x.id !== m.pc.entry);
+  else {
+    const e = state.entries.find(x => x.id === m.pc.entry); if (!e) return false;
+    for (const k of ['first', 'paidN', 'invShift']) if (m.pc.before[k] == null) delete e[k]; else e[k] = m.pc.before[k];
+  }
+  state.paidAdj[key] = { ...m, pc: { ...m.pc, undoAt: Date.now() } };
+  return true;
+}
+function sheetPcHist(cardId) {
+  const c = state.cards.find(x => x.id === cardId); if (!c) return;
+  openSheet(`${sheetHead('Correções de parcelas')}<p class="sheet-hint">${esc(c.name)}</p>${pcHistory(pcList(cardId))}`);
+}
+for (const ev of ['input', 'change']) document.addEventListener(ev, e => {
+  const f = e.target.closest && e.target.closest('form'); if (!f) return;
+  if (f.id === 'pc-form') paintPc(); else if (f.dataset.form === 'entry') paintPcNew(f);
+});
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-action]'); if (!b) return;
+  const { action, id } = b.dataset;
+  if (action === 'pc') sheetPc('entry', id);
+  else if (action === 'pc-line') sheetPc('line', id);
+  else if (action === 'pc-hist') sheetPcHist(id);
+  else if (action === 'pc-undo' && confirm('Desfazer esta correção? Parcelas e limite voltam como estavam.')) {
+    const card = state.paidAdj[id] && state.paidAdj[id].pc.card;
+    if (pcUndo(id)) { save(); render(); toast('Correção desfeita'); sheetPcHist(card); } else toast('Não dá para desfazer: a compra não existe mais');
+  }
+});
+document.addEventListener('submit', e => {
+  const f = e.target; if (!f.dataset || f.dataset.form !== 'pc' || !pcCtx) return;
+  e.preventDefault(); pcApply(f);
+});
+
 // ---------- Marco de fatura (v53) ----------
 // paidAdj['fm:<id>'] = { amt: 0, at, fm: { card, ym, total, detail, ids, undoAt? } }: não mexe em saldo. Total da
 // fatura = total conferido + compras novas; compra anterior à conferência só detalha o que estava sem detalhamento.
@@ -1036,7 +1197,8 @@ function moveInvoice(cardId, from, to) {
   const d = monthsBetween(from, to);
   for (const e of state.entries) {
     if (e.cardId !== cardId) continue;
-    if (installmentsOf(e, c).some(p => p.ym === from)) e.invShift = (e.invShift || 0) + d;
+    if (!installmentsOf(e, c).some(p => p.ym === from && (p.n > (e.paidN || 0) || state.paid[`c:${cardId}:${from}`]))) continue;
+    e.invShift = (e.invShift || 0) + d; if (e.first) e.first = ymAdd(e.first, d);
   }
   const kf = `c:${cardId}:${from}`, kt = `c:${cardId}:${to}`;
   for (const m of fmList(cardId, from)) state.paidAdj[m.key] = { amt: 0, acc: null, at: m.at, fm: { ...m.fm, ym: to } }; // a conferência vai junto
@@ -1075,6 +1237,7 @@ function sheetCardTx(id) {
       <div class="sum-value">${money(t.amount)}</div>
       ${t.of > 1 ? `<div class="small">Total da compra: ${money(t.amount * t.of)}</div>` : ''}
       <div class="small mt-2">Compra em ${dayLabel(t.date)} · fatura de ${monthYear(t.ym)}</div>`)}
+    ${c ? `<button type="button" class="btn outline block mt-2" data-action="pc-line" data-id="${esc(t.id)}">Corrigir parcelas</button>` : ''}
     <form data-form="ctx"><input type="hidden" name="id" value="${esc(t.id)}">
       <div class="field-lbl">Categoria</div>
       ${catChips(EXP_CATS, t.category || 'outros')}
