@@ -1,6 +1,6 @@
 // Network-first: sempre tenta a versão mais nova; sem internet, usa o cache.
 // O HTML pede os arquivos com ?v=N: o cache guarda pela URL sem a query e a busca ignora a query (ignoreSearch).
-const CACHE = 'planner-v52';
+const CACHE = 'planner-v53';
 // Essencial: sem estes o app não abre offline, então a instalação só vale se todos vierem
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'banks.js', 'extras.js', 'lock.js', 'sync.js', 'rcpt.js', 'assist.js'];
 // Complementos: entram um por um; se algum falhar, a instalação segue e ele é guardado na próxima vez que for usado

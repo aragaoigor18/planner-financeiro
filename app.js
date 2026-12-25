@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '52 · conferência de saldo';
+const APP_VERSION = '1.1.53 · conferência de fatura';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -179,11 +179,17 @@ function installmentsOf(e, c) {
 function invoice(c, ym) {
   const items = [];
   const impd = importedInvoiceItems(c, ym), pool = impd.filter(x => !x.proj).map(x => x.e);
+  const taken = new Set(); // linha importada/prevista já casada com uma compra parcelada
   for (const e of state.entries) {
     if (e.cardId !== c.id) continue;
-    if (pool.length && (e.installments || 1) === 1) { // já veio na fatura importada?
-      const i = pool.findIndex(t => Math.abs(t.amount - e.amount) < 0.01 && Math.abs(toDate(t.date) - toDate(e.date)) <= 3 * 864e5);
-      if (i >= 0) { pool.splice(i, 1); continue; }
+    const n = e.installments || 1, close = t => Math.abs(toDate(t.date) - toDate(e.date)) <= 3 * 864e5;
+    if (pool.length && n === 1) { // já veio na fatura importada?
+      const i = pool.findIndex(t => Math.abs(t.amount - e.amount) < 0.01 && close(t));
+      if (i >= 0) { pool[i].man = e; pool.splice(i, 1); continue; } // man: a conferência da fatura usa a compra lançada
+    }
+    if (n > 1 && installmentsOf(e, c).some(p => p.ym === ym)) { // parcelada lançada inteira × parcela importada ou prevista
+      const x = impd.find(x => !taken.has(x) && x.p.of === n && Math.abs(x.e.amount - e.amount) < 0.01 * n && close(x.e));
+      if (x) { taken.add(x); x.e.man = e; continue; }
     }
     for (const p of installmentsOf(e, c)) if (p.ym === ym) items.push({ e, p });
   }
@@ -191,11 +197,15 @@ function invoice(c, ym) {
   items.sort((a, b) => b.e.date.localeCompare(a.e.date));
   if ((state.skipInv || {})[`c:${c.id}:${ym}`]) items.length = 0; // fatura marcada como inexistente
   const imp = state.invoices[`${c.id}:${ym}`];
-  const total = !items.length && !imp ? 0 : imp ? imp.total : Math.round(items.reduce((s, x) => s + x.p.amount, 0) * 100) / 100;
+  const mk = (state.skipInv || {})[`c:${c.id}:${ym}`] ? null : fmActive(c.id, ym); // fatura conferida com o banco
+  const sum = l => round2(l.reduce((s, x) => s + x.p.amount, 0));
+  const detail = sum(items), fresh = mk ? sum(items.filter(x => fmIsNew(mk, x))) : 0;
+  const total = mk ? round2(mk.fm.total + fresh) : !items.length && !imp ? 0 : imp ? imp.total : detail;
+  const semDet = mk ? round2(mk.fm.total - (detail - fresh)) : 0; // o que o banco mostra e ainda não tem compra
   const key = `c:${c.id}:${ym}`;
   const t = todayStr(), closing = cardClosing(c, ym), due = cardDue(c, ym);
-  const status = state.paid[key] ? 'paga' : !imp && items.length && items.every(x => x.proj) ? 'prevista' : total <= 0 && t > closing ? 'sem compras' : t > closing ? (t > due ? 'vencida' : 'fechada') : 'aberta';
-  return { ym, items, total, key, due, closing, paid: !!state.paid[key], status };
+  const status = state.paid[key] ? 'paga' : !mk && !imp && items.length && items.every(x => x.proj) ? 'prevista' : total <= 0 && t > closing ? 'sem compras' : t > closing ? (t > due ? 'vencida' : 'fechada') : 'aberta';
+  return { ym, items, total, key, due, closing, paid: !!state.paid[key], status, mk, detail, semDet };
 }
 const openInvoiceYm = c => invoiceYmFor(c, todayStr());
 // Melhor dia de compra: o dia seguinte ao fechamento (a compra já cai na fatura seguinte)
@@ -206,7 +216,8 @@ function cardUsed(c) {
   for (let k = -3; k <= 36; k++) {
     const ym = ymAdd(o, k);
     if (state.paid[`c:${c.id}:${ym}`] || (state.skipInv || {})[`c:${c.id}:${ym}`]) continue;
-    s += invoice(c, ym).items.reduce((a, x) => a + x.p.amount, 0);
+    const inv = invoice(c, ym);
+    s += inv.mk ? inv.total : inv.detail; // conferida: vale o total do banco, sem criar parcelas
   }
   return Math.round(s * 100) / 100;
 }
@@ -278,7 +289,7 @@ function applyPaid(ev, val, opt) {
     const o = opt || {}, meta = o.via ? { via: o.via, ...(o.pd ? { pd: o.pd } : {}) } : {};
     if (o.via === 'credito') {
       const id = uid();
-      state.entries.push({ id, kind: 'expense', name: ev.name, amount: ev.amount, date: o.pd || todayStr(), category: ev.category || 'outros', cardId: o.card, accountId: null, installments: 1, payOf: ev.key });
+      state.entries.push({ id, kind: 'expense', name: ev.name, amount: ev.amount, date: o.pd || todayStr(), category: ev.category || 'outros', cardId: o.card, accountId: null, installments: 1, payOf: ev.key, ...(o.inMark ? { inMark: true } : {}) });
       state.paidAdj[ev.key] = { amt: 0, acc: null, at: Date.now(), ...meta, card: o.card, ent: id };
       return;
     }
@@ -666,11 +677,13 @@ function viewCards() {
     </div>
     <div class="row"><span class="grow sum-lbl">${statusLbl}</span><span class="badge ${badge}">${inv.status}</span></div>
     <div class="sum-value">${money(inv.total)}</div>
+    ${fmSummary(c, inv)}
     <div class="inv-dates"><span>Fecha ${shortDate(inv.closing)}</span><span>Vence ${shortDate(inv.due)}</span><span class="best">Melhor compra: dia ${bestBuyDay(c)}</span></div>
     <div class="btns">
       ${inv.total > 0 ? `<button class="btn primary" data-action="toggle-inv" data-key="${inv.key}">${inv.paid ? 'Desmarcar' : 'Marcar paga'}</button>` : ''}
       <button class="btn outline" data-action="edit-card" data-id="${c.id}">Editar cartão</button>
-    </div>`);
+    </div>
+    ${inv.paid ? '' : `<button class="btn outline block mt-2" data-action="fat" data-id="${c.id}" data-ym="${ym}">Conferir fatura</button>`}`);
   // 2) Limite com barra de uso
   const limitCard = card(`<div class="row"><span class="grow sum-lbl">Limite disponível</span><b class="lim-v">${c.limit ? money(c.limit - used) : '—'}</b></div>
     ${c.limit ? `<span class="meter lim-meter ${limLevel(used, c.limit)}"><i style="width:${pct}%"></i></span><div class="note">Usado ${money(used)} de ${money(c.limit)}${used > c.limit ? ' · acima do limite' : used >= c.limit * 0.9 ? ' · perto do limite' : ''}</div>` : `<div class="note">Informe o limite em Editar cartão para acompanhar quanto ainda dá para usar.</div>`}`);
@@ -1069,6 +1082,7 @@ document.addEventListener('submit', e => {
     const en = { id: d.id || uid(), kind: d.kind, name: d.name.trim(), amount, date: d.date, category: d.category, cardId: null, accountId: null, installments: 1 };
     const pw = d.payWith || '';
     if (pw.startsWith('a:')) en.accountId = pw.slice(2); else if (pw) { en.cardId = pw; en.installments = +d.installments || 1; }
+    if (d.fat != null) en.inMark = d.fat === '1';
     const evOf = x => ({ key: 'e:' + x.id, kind: x.kind, amount: x.amount, accountId: x.accountId, date: x.date });
     let inc = incOf(d);
     if (old) {

@@ -393,6 +393,11 @@ function mkAsk(f) {
   if (t === 'rc') { const tg = d.target || 'pending'; return tg === 'pending' || tg.startsWith('tx:') || d.via === 'credito' || (tg.startsWith('ev:') && state.paid[tg.slice(3)]) ? [] : [[d.acc, d.date]]; }
   return [];
 }
+function fatQ(q) {
+  if (!q || !fmToday(q[0], q[1])) return '';
+  return field(`${esc(state.cards.find(c => c.id === q[0]).name)}: esta compra já estava no total conferido hoje?`,
+    '<select name="fat" required><option value="">Escolha</option><option value="1">Sim, já estava (não soma de novo)</option><option value="0">Não, foi depois (soma na fatura)</option></select>');
+}
 function paintMk() {
   const f = $('#sheet-root form[data-form]'); if (!f) return;
   const html = mkAsk(f).map(([acc, date]) => {
@@ -401,7 +406,7 @@ function paintMk() {
     if (s === true) return `<p class="note">${nm}data anterior ao saldo informado de ${shortDate(day)}. Este valor já está nele e não conta de novo.</p>`;
     return field(`${nm}já estava no saldo informado ${dayOfTs(a.baseAt) === day ? `em ${shortDate(day)} às ${hm(a.baseAt)}` : `de ${shortDate(day)}`}?`,
       `<select name="inc_${a.id || ''}" required><option value="">Escolha</option><option value="1">Sim, já estava (não conta de novo)</option><option value="0">Não, foi depois (conta agora)</option></select>`);
-  }).join('');
+  }).join('') + fatQ(fatAsk(f));
   let box = f.querySelector('.mk-q');
   if (!box) { if (!html) return; box = document.createElement('div'); box.className = 'mk-q'; f.insertBefore(box, f.querySelector('.btns')); }
   if (box.dataset.sig !== html) { box.dataset.sig = html; box.innerHTML = html; } // só redesenha se a pergunta mudou (não perde a resposta)
@@ -429,6 +434,98 @@ function mkUndo(id) {
   if (p.noBase) a.noBase = true; else delete a.noBase;
   state.paidAdj['m:' + id] = { amt: 0, acc: m.acc, at: m.at, mk: { ...m.mk, undoAt: a.undoAt } };
   return true;
+}
+// ---------- Marco de fatura (v53) ----------
+// paidAdj['fm:<id>'] = { amt: 0, at, fm: { card, ym, total, detail, ids, undoAt? } }: não mexe em saldo. Total da
+// fatura = total conferido + compras novas; compra anterior à conferência só detalha o que estava sem detalhamento.
+const fmList = (card, ym) => Object.entries(state.paidAdj || {}).filter(([k, x]) => k.startsWith('fm:') && x && x.fm && x.fm.card === card && x.fm.ym === ym)
+  .map(([key, x]) => ({ key, ...x })).sort((a, b) => b.at - a.at);
+const fmActive = (card, ym) => fmList(card, ym).find(m => !m.fm.undoAt) || null;
+// Nova = depois da conferência. Mesmo dia: compra lançada depois (e não marcada "já estava") é nova; linha do banco não.
+function fmIsNew(m, x) {
+  const e = x.imp ? x.e.man : x.e, date = (e || x.e).date, day = dayOfTs(m.at);
+  return date !== day ? date > day : !!e && !e.inMark && !m.fm.ids.includes(e.id);
+}
+const fmToday = (cardId, date) => { // compra com a data do dia da conferência: perguntar
+  const c = state.cards.find(x => x.id === cardId), m = c && date && fmActive(cardId, invoiceYmFor(c, date));
+  return !!m && dayOfTs(m.at) === date;
+};
+function fmConfirm(c, ym, total) {
+  const ids = state.entries.filter(e => e.cardId === c.id && e.date === todayStr()).map(e => e.id);
+  (state.paidAdj ||= {})['fm:' + uid()] = { amt: 0, acc: null, at: Date.now(), fm: { card: c.id, ym, total, detail: invoice(c, ym).detail, ids } };
+}
+function fmUndo(card, ym) { // só a última, uma vez: volta a valer a conferência anterior (ou o cálculo normal)
+  const m = fmList(card, ym)[0]; if (!m || m.fm.undoAt) return false;
+  state.paidAdj[m.key] = { amt: 0, acc: null, at: m.at, fm: { ...m.fm, undoAt: Date.now() } };
+  return true;
+}
+const semDetLabel = v => v < 0 ? 'Ajuste de conciliação' : 'Sem detalhamento';
+function fmSummary(c, inv) {
+  if (!inv.mk) return '';
+  const imp = state.invoices[`${c.id}:${inv.ym}`];
+  return `<div class="kv"><span class="grow">Compras identificadas</span><b>${money(inv.detail)}</b></div>
+    <div class="kv"><span class="grow">${semDetLabel(inv.semDet)}</span><b>${signed(inv.semDet)}</b></div>
+    <p class="note">Conferida com o banco em ${shortDate(dayOfTs(inv.mk.at))} às ${hm(inv.mk.at)}.${imp && Math.abs(imp.total - inv.total) >= 0.01 ? ` O arquivo importado diz ${money(imp.total)}: se o banco mostra outro total, confira de novo.` : ''}</p>`;
+}
+function sheetFat(cardId, ym) {
+  const c = state.cards.find(x => x.id === cardId); if (!c) return;
+  const inv = invoice(c, ym); if (inv.paid) return toast('Desmarque o pagamento antes de conferir');
+  const hist = fmList(cardId, ym);
+  openSheet(`${sheetHead('Conferir fatura')}
+    <form data-form="fat" id="fat-form"><input type="hidden" name="card" value="${c.id}"><input type="hidden" name="ym" value="${ym}"><input type="hidden" name="seen" value="${inv.total}">
+      <p class="sheet-hint"><b>${esc(c.name)}</b> · ${monthYear(ym)}. Digite o total desta fatura que o app do banco mostra agora.</p>
+      ${field('Total no banco', '<input name="total" inputmode="decimal" placeholder="0,00" required>', 'money')}
+      <div id="fat-prev"></div>
+      <div class="btns"><button type="button" class="btn outline" data-action="close-sheet">Cancelar</button><button class="btn primary">Confirmar</button></div>
+    </form>
+    ${hist.length ? card(`<div class="card-title">Histórico desta fatura</div>${hist.map((m, i) => `<div class="kv"><span class="grow">${shortDate(dayOfTs(m.at))} às ${hm(m.at)}</span></div>
+      <p class="note mt-0">Banco ${money(m.fm.total)} · ${semDetLabel(m.fm.total - m.fm.detail).toLowerCase()} ${signed(round2(m.fm.total - m.fm.detail))}${m.fm.undoAt ? ' · <span class="badge">desfeito</span>' : ''}</p>
+      ${!i && !m.fm.undoAt ? `<button class="btn outline block mt-2" data-action="fat-undo" data-id="${c.id}" data-ym="${ym}">Desfazer esta conferência</button>` : ''}`).join('')}`) : ''}`);
+  paintFatPrev();
+}
+function fatRead(f) {
+  const d = Object.fromEntries(new FormData(f)), raw = String(d.total || '').trim();
+  return { d, total: parseMoney(raw), ok: /\d/.test(raw) && /^[\sR$.,\d]+$/.test(raw) };
+}
+function paintFatPrev() {
+  const f = $('#fat-form'), box = $('#fat-prev'); if (!f || !box) return;
+  const r = fatRead(f), c = state.cards.find(x => x.id === r.d.card); if (!c) return;
+  const inv = invoice(c, r.d.ym), used = cardUsed(c), diff = round2(r.total - inv.detail);
+  const line = (l, v) => `<div class="kv"><span class="grow">${l}</span><b>${v}</b></div>`;
+  box.innerHTML = card(line('Compras identificadas', money(inv.detail)) + line('Total no banco', r.ok ? money(r.total) : '—')
+    + line(r.ok ? semDetLabel(diff) : 'Diferença', r.ok ? signed(diff) : '—') + line('Referência', `${toDate(todayStr()).toLocaleDateString('pt-BR')} às ${hm(Date.now())}`)
+    + (r.ok ? `<div class="sep"></div>${line('Fatura no Planner', `${money(inv.total)} → ${money(r.total)}`)}
+      ${c.limit ? line('Limite disponível', `${money(c.limit - used)} → ${money(c.limit - used + (inv.mk ? inv.total : inv.detail) - r.total)}`) : ''}
+      <p class="note">Não cria compra nem parcela e não mexe no saldo da conta. Compra antiga que você lançar depois só detalha; compra nova soma.</p>` : ''));
+}
+for (const ev of ['input', 'change']) document.addEventListener(ev, e => { if (e.target.closest('#fat-form')) paintFatPrev(); });
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-action]'); if (!b) return;
+  const { action, id, ym } = b.dataset;
+  if (action === 'fat') sheetFat(id, ym);
+  else if (action === 'fat-undo' && confirm('Desfazer esta conferência? A fatura volta ao cálculo anterior.')) {
+    if (fmUndo(id, ym)) { save(); render(); toast('Conferência desfeita'); }
+    sheetFat(id, ym);
+  }
+});
+document.addEventListener('submit', e => {
+  const f = e.target; if (!f.dataset || f.dataset.form !== 'fat') return;
+  e.preventDefault();
+  const r = fatRead(f), c = state.cards.find(x => x.id === r.d.card); if (!c) return;
+  const inv = invoice(c, r.d.ym);
+  if (inv.paid) return toast('Desmarque o pagamento antes de conferir');
+  if (!r.ok) return toast('Digite o total que aparece no banco');
+  if (String(inv.total) !== r.d.seen) { f.elements.seen.value = inv.total; paintFatPrev(); return toast('A fatura mudou: confira de novo antes de confirmar'); }
+  fmConfirm(c, r.d.ym, r.total); save(); render(); sheetFat(c.id, r.d.ym); toast('Fatura conferida ✓');
+});
+// Compra no cartão que o formulário aberto vai lançar: [cartão, data]
+function fatAsk(f) {
+  const d = Object.fromEntries(new FormData(f)), t = f.dataset.form, old = d.id && state.entries.find(x => x.id === d.id);
+  if (t === 'entry') return d.payWith && !d.payWith.startsWith('a:') && !(old && old.date === d.date) ? [d.payWith, d.date] : null;
+  if (t === 'ride') return d.cardId && !(old && old.date === d.date) ? [d.cardId, d.date] : null;
+  if (t === 'pay') return d.via === 'credito' && !d.edit ? [d.card, d.pd] : null;
+  if (t === 'rc') { const tg = d.target || 'pending'; return d.via === 'credito' && (tg === 'avulso' || (tg.startsWith('ev:') && !state.paid[tg.slice(3)])) ? [(cardsForAcc(d.acc)[0] || {}).id, d.date] : null; }
+  return null;
 }
 const signed = v => (v > 0 ? '+ ' : v < 0 ? '- ' : '') + money(Math.abs(v));
 function sheetMkList() {
@@ -905,7 +1002,7 @@ function applyInvoiceImport(card, res) {
     if (res.limit) card.limit = res.limit;
   }
   // já foi paga? procura o pagamento nos extratos importados
-  const key = `c:${card.id}:${ym}`, tot = state.invoices[`${card.id}:${ym}`].total;
+  const key = `c:${card.id}:${ym}`, tot = invoice(card, ym).total;
   const pay = state.tx.find(t => t.type === 'fatura' && Math.abs(t.amount + tot) < 0.01 && Math.abs(toDate(t.date) - toDate(res.due)) <= 12 * 864e5);
   let paid = false;
   if (pay && !state.paid[key]) { state.paid[key] = true; pay.matched = key; (state.paidAdj ||= {})[key] = { amt: 0, acc: pay.accountId || null, recon: true }; paid = true; }
@@ -942,6 +1039,7 @@ function moveInvoice(cardId, from, to) {
     if (installmentsOf(e, c).some(p => p.ym === from)) e.invShift = (e.invShift || 0) + d;
   }
   const kf = `c:${cardId}:${from}`, kt = `c:${cardId}:${to}`;
+  for (const m of fmList(cardId, from)) state.paidAdj[m.key] = { amt: 0, acc: null, at: m.at, fm: { ...m.fm, ym: to } }; // a conferência vai junto
   if (state.paid[kf] && !state.paid[kt]) { state.paid[kt] = state.paid[kf]; delete state.paid[kf]; }
   if ((state.paidAdj || {})[kf] && !state.paidAdj[kt]) { state.paidAdj[kt] = state.paidAdj[kf]; delete state.paidAdj[kf]; }
   if (state.skipInv) delete state.skipInv[kt];

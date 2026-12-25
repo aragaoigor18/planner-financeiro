@@ -281,7 +281,7 @@ function rideFromLink() {
   setTimeout(() => { if (ui.rideToast) { toast(ui.rideToast); ui.rideToast = null; } }, 600);
 }
 function addRide(r) {
-  const en = { id: r.id || uid(), kind: 'expense', name: r.app === '99' ? '99' : 'Uber', amount: r.amount, date: r.date, category: 'transporte', cardId: r.cardId || null, accountId: null, installments: 1, ride: { app: r.app, who: r.who, at: r.at || (state.entries.find(x => x.id === r.id) || { ride: {} }).ride?.at || new Date().toISOString() } };
+  const en = { id: r.id || uid(), kind: 'expense', name: r.app === '99' ? '99' : 'Uber', amount: r.amount, date: r.date, category: 'transporte', cardId: r.cardId || null, accountId: null, installments: 1, ...(r.fat != null ? { inMark: r.fat === '1' } : {}), ride: { app: r.app, who: r.who, at: r.at || (state.entries.find(x => x.id === r.id) || { ride: {} }).ride?.at || new Date().toISOString() } };
   const old = state.entries.find(x => x.id === en.id);
   if (old) { // corrida já paga: refaz o ajuste de saldo com o valor novo
     const key = 'e:' + old.id, ev = x => ({ key, kind: 'expense', amount: x.amount, accountId: x.accountId, date: x.date }), was = !!state.paid[key];
@@ -348,7 +348,7 @@ document.addEventListener('submit', e => {
     save(); closeSheet(); render(); return toast('Ajustes salvos');
   }
   const amount = posMoney(d.amount, 'o valor da corrida'); if (amount === null) return;
-  addRide({ id: d.id || null, amount, app: d.app, who: d.who, date: d.date, cardId: d.cardId, inc: incOf(d) });
+  addRide({ id: d.id || null, amount, app: d.app, who: d.who, date: d.date, cardId: d.cardId, inc: incOf(d), fat: d.fat });
   closeSheet(); render(); toast('Corrida registrada');
 }, true);
 
@@ -468,6 +468,8 @@ function changePay(ev, o) {
     if (a) Object.assign(a, lab); else A[ev.key] = { amt: 0, acc: null, at: Date.now(), lab: 'noadj', ...lab };
     return;
   }
+  const old = a && a.ent && state.entries.find(e => e.id === a.ent), card = old && state.cards.find(c => c.id === old.cardId);
+  if (card && old.date === o.pd) { const m = fmActive(card.id, invoiceYmFor(card, old.date)); o = { ...o, inMark: m ? !fmIsNew(m, { e: old }) : old.inMark }; } // trocar o banco não muda a fatura conferida
   applyPaid(ev, false); applyPaid(ev, true, o); // desfaz uma vez e refaz com a forma nova
 }
 // Prévia: roda a mudança numa cópia e compara saldos e faturas (nada é gravado)
@@ -505,7 +507,7 @@ function sheetPay(ev, edit = false) {
 }
 function payFormOpts(f) {
   const d = Object.fromEntries(new FormData(f));
-  return { d, o: { via: d.via, acc: d.acc || null, pd: d.pd || todayStr(), card: d.via === 'credito' ? d.card || null : null, inc: incOf(d) } };
+  return { d, o: { via: d.via, acc: d.acc || null, pd: d.pd || todayStr(), card: d.via === 'credito' ? d.card || null : null, inc: incOf(d), inMark: d.fat === '1' } };
 }
 function fillPayCards(sel) {
   const f = $('#pay-form'); if (!f) return;
