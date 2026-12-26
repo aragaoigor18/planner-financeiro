@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.1.63 · confiabilidade por instituição';
+const APP_VERSION = '1.1.64 · memória de estabelecimentos';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -1122,12 +1122,15 @@ document.addEventListener('submit', e => {
       if (old.date === en.date && wasIn(key)) inc = true;
       const po = wasPaid && !reconciled ? payOpts(key) : null; // forma/banco informados continuam
       if (wasPaid && !reconciled) setPaid(evOf(old), false); // desfaz o ajuste antigo…
+      if (old.cat64 && old.category !== en.category) delete old.cat64;
       Object.assign(old, en);
-      if (old.quick60) old.quick60 = { ...old.quick60, pend: false }; // v60: salvar na edição classifica
-      if (String(old.id).startsWith('ib-') && old.category === 'outros') (state.catMemory ||= {})[norm(old.name)] = 'outros'; // v58: classificado
+      const chose = f.dataset.cat === '1' && old.kind === 'expense';
+      if (old.quick60 && (chose || old.category !== 'outros')) old.quick60 = { ...old.quick60, pend: false }; // v60: classificar na edição
+      if (chose) cmChoose('entries', old, old.category, 'entry');
       if (wasPaid && !reconciled && !old.cardId) setPaid(evOf(old), true, { ...po, inc }); // …e refaz com o valor/conta/data novos
     } else {
       state.entries.push(en);
+      if (f.dataset.cat === '1' && en.kind === 'expense') cmChoose('entries', en, en.category, 'entry');
       if (!en.cardId && en.date <= todayStr()) setPaid(evOf(en), true, { inc }); // já aconteceu: entra como pago e ajusta o saldo
     }
     save(); closeSheet(); render(); toast(en.cardId ? 'Compra adicionada à fatura' : 'Lançamento salvo');
@@ -1157,22 +1160,16 @@ document.addEventListener('submit', e => {
     if (old) Object.assign(old, a); // saldo de conta existente só muda pela conferência
     else { setAnchor(a, bal, date); if (blank) a.noBase = true; state.accounts.push(a); }
     save(); closeSheet(); render(); toast('Conta salva');
-  } else if (type === 'ctx') {
+  } else if (type === 'ctx') { // v64: muda só esta compra; aplicar às antigas é pela tela de regras, com prévia
     const t = state.cardTx.find(x => x.id === d.id);
-    if (t && (t.category !== d.category || d.category === 'outros')) { // "Outros" escolhido conta como classificado (v58)
-      (state.catMemory ||= {})[norm(t.name)] = d.category;
-      for (const o of [...state.cardTx, ...state.tx]) if (norm(o.name) === norm(t.name)) o.category = d.category;
-    }
+    if (t && (t.category !== d.category || f.dataset.cat === '1')) { t.category = d.category; cmChoose('cardTx', t, d.category, 'ctx'); }
     save(); closeSheet(); render(); toast('Categoria atualizada');
   } else if (type === 'tx') {
     const t = state.tx.find(x => x.id === d.id);
     if (t) {
-      const changed = t.category !== d.category || d.category === 'outros';
+      const chose = t.category !== d.category || f.dataset.cat === '1';
       t.type = d.type; t.category = d.category; t.own = !!d.own;
-      if (changed) { // aprende: mesmo nome → mesma categoria (agora e nas próximas importações)
-        (state.catMemory ||= {})[norm(t.name)] = d.category;
-        for (const o of state.tx) if (norm(o.name) === norm(t.name)) o.category = d.category;
-      }
+      if (chose) cmChoose('tx', t, d.category, 'tx');
     }
     save(); closeSheet(); render(); toast('Lançamento atualizado');
   } else if (type === 'fullname') {

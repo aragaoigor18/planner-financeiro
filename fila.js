@@ -225,7 +225,7 @@ function fqEffect(root, q, o) {
   if (hit) return { ef: { id, evKey: hit.v.slice(3), opt } };
   const name = q.ride ? (q.ride === '99' ? '99' : 'Uber') : q.name;
   const category = q.ride ? 'transporte' : o.cat || q.cat || guessCategory(q.name, -amount, q.name) || 'outros';
-  const entry = { id, kind: 'expense', name, amount, date: q.date, category, accountId: credit ? null : o.acc || null, installments: q.n || 1,
+  const entry = { id, kind: 'expense', name, ...(!q.ride && !o.cat && !q.cat ? cmMark(q.name) : {}), amount, date: q.date, category, accountId: credit ? null : o.acc || null, installments: q.n || 1,
     ...(credit ? { cardId: o.card } : {}), ...(inMark ? { inMark: true } : {}), ...(q.ride ? { ride: { app: q.ride, who: q.who || '', at: new Date(q.at).toISOString() } } : {}) };
   if (credit && q.first) {
     const card = state.cards.find(c => c.id === o.card), cur = firstYm(entry, card), err = pcCheck(card, q.date, q.n, q.first, 0, cur);
@@ -471,7 +471,7 @@ function sheetFqProp(key) {
   openSheet(`${sheetHead('Conferir proposta')}${head}
     <form data-form="ib" id="ib-form"><input type="hidden" name="key" value="${esc(key)}">
       ${q.via === 'credito' ? pick('card', 'Cartão', state.cards, card1) : hasAccounts() ? pick('acc', 'Conta', state.accounts, acc1) : ''}
-      ${q.ride ? '' : field('Categoria', `<select name="cat">${FQ_CATS.map(k => `<option value="${k}" ${k === (q.cat || guessCategory(q.name, -q.cents / 100, q.name) || 'outros') ? 'selected' : ''}>${CATS[k].name}</option>`).join('')}</select>`)}
+      ${q.ride ? '' : field('Categoria' + cmHint(q.name), `<select name="cat">${FQ_CATS.map(k => `<option value="${k}" ${k === (q.cat || guessCategory(q.name, -q.cents / 100, q.name) || 'outros') ? 'selected' : ''}>${CATS[k].name}</option>`).join('')}</select>`)}
       <div id="ib-prev" aria-live="polite"></div>
       <div class="btns"><button type="button" class="btn outline" data-action="close-sheet">Cancelar</button><button class="btn primary">Confirmar</button></div>
       <button type="button" class="btn ghost danger-text block" data-action="ib-drop" data-key="${esc(key)}">Descartar proposta</button>

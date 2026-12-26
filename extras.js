@@ -888,18 +888,20 @@ function ibConfirm(key, o = {}) {
     const ev = findEv(hit.v.slice(3)); if (!ev) return 'O lançamento mudou: confira de novo';
     applyPaid(ev, true, pay); ibPut(key, { status: 'done', target: hit.v }); return '';
   }
-  const en = { id, kind: 'expense', name: p.name, amount, date: p.date, category: guessCategory(p.name, -amount, p.name) || 'outros', accountId: credit ? null : o.acc || null, installments: 1, ...(credit ? { cardId: o.card } : {}), ...(inMark ? { inMark: true } : {}) };
+  const en = { id, kind: 'expense', name: p.name, amount, date: p.date, category: o.cat || guessCategory(p.name, -amount, p.name) || 'outros', ...(o.cat ? { cat64: { m: 'own' } } : cmMark(p.name)), accountId: credit ? null : o.acc || null, installments: 1, ...(credit ? { cardId: o.card } : {}), ...(inMark ? { inMark: true } : {}) };
   state.entries.push(en);
   if (!credit) applyPaid({ key: 'e:' + id, kind: 'expense', amount, accountId: en.accountId, date: p.date }, true, pay);
+  if (o.cat) cmConfirm({ name: p.name, cat: o.cat, t: 'e:' + id, origin: 'inbox' });
   ibPut(key, { status: 'done', target: 'entry|' + id }); return '';
 }
 // Sem categoria: "Outros" que ninguém escolheu (importados e confirmados pela caixa), últimos 60 dias
 function ibUncat() {
   const since = dayOfTs(Date.now() - 60 * 864e5), mem = state.catMemory || {};
-  const open = x => (x.category || 'outros') === 'outros' && !mem[norm(x.name)] && x.date >= since;
-  return [...state.tx.filter(t => t.amount < 0 && !t.own && !t.matched && t.type !== 'fatura' && open(t)).map(t => ({ x: t, v: -t.amount, attr: `data-tx="${esc(t.id)}"` })),
-    ...state.cardTx.filter(t => t.amount > 0 && open(t)).map(t => ({ x: t, v: t.amount, attr: `data-ctx="${esc(t.id)}"` })),
-    ...state.entries.filter(e => e.quick60 ? e.quick60.pend && (e.category || 'outros') === 'outros' : String(e.id).startsWith('ib-') && open(e)).map(e => ({ x: e, v: e.amount, attr: `data-action="edit-entry" data-id="${esc(e.id)}"` }))];
+  // pendente = "Outros" que ninguém escolheu (a memória antiga com "Outros" continua valendo)
+  const open = x => (x.category || 'outros') === 'outros' && mem[norm(x.name)] !== 'outros' && !(x.cat64 && x.cat64.m === 'own') && x.date >= since;
+  return [...state.tx.filter(t => t.amount < 0 && !t.own && !t.matched && t.type !== 'fatura' && open(t)).map(t => ({ k: 'tx', x: t, v: -t.amount, attr: `data-tx="${esc(t.id)}"` })),
+    ...state.cardTx.filter(t => t.amount > 0 && open(t)).map(t => ({ k: 'cardTx', x: t, v: t.amount, attr: `data-ctx="${esc(t.id)}"` })),
+    ...state.entries.filter(e => e.quick60 ? e.quick60.pend && (e.category || 'outros') === 'outros' : String(e.id).startsWith('ib-') && open(e)).map(e => ({ k: 'entries', x: e, v: e.amount, attr: `data-action="edit-entry" data-id="${esc(e.id)}"` }))];
 }
 function ibItems() {
   const rows = [], add = (icon, title, sub, action, data = '', value = null) => rows.push({ icon, title, sub, action, data, value });
@@ -942,12 +944,13 @@ function ibHomeHtml() {
 const ibRow = (attrs, icon, title, sub, value) => `<button class="item" ${attrs}><div class="ic">${ic(icon)}</div><div class="grow"><div class="t">${title}</div><div class="s">${sub}</div></div>${value == null ? '' : `<div class="v">${money(value)}</div>`}</button>`;
 function viewInbox() {
   const rows = ibItems();
-  return `${pageTitle('Caixa de entrada', 'home')}<div class="wrap">${card(linkRow('check', 'Conferência por instituição', '', 'cf-open'))}${card(rows.length ? rows.map(r => ibRow(`data-action="${r.action}" ${r.data}`, r.icon, r.action === 'ib-prop' || r.action === 'rc-open' ? esc(r.title) : r.title, r.sub, r.value)).join('') : '<div class="empty">Tudo em dia. Nada esperando decisão.</div>', 'ib-list')}${card(linkRow('clip', 'Fila WhatsApp', fqKeys().length ? '' : 'Configurar', 'fq-open'))}</div>`;
+  return `${pageTitle('Caixa de entrada', 'home')}<div class="wrap">${card(linkRow('check', 'Conferência por instituição', '', 'cf-open') + linkRow('tag', 'Categorias aprendidas', '', 'cm-open'))}${card(rows.length ? rows.map(r => ibRow(`data-action="${r.action}" ${r.data}`, r.icon, r.action === 'ib-prop' || r.action === 'rc-open' ? esc(r.title) : r.title, r.sub, r.value)).join('') : '<div class="empty">Tudo em dia. Nada esperando decisão.</div>', 'ib-list')}${card(linkRow('clip', 'Fila WhatsApp', fqKeys().length ? '' : 'Configurar', 'fq-open'))}</div>`;
 }
 function sheetUncat() {
+  const rules = cmFold();
   const list = ibUncat().sort((a, b) => b.x.date.localeCompare(a.x.date));
   openSheet(`${sheetHead('Sem categoria')}<p class="sheet-hint">Toque para escolher a categoria. Valores e saldos não mudam.</p>
-    ${card(list.slice(0, 50).map(({ x, v, attr }) => ibRow(attr, 'tag', esc(ibText(x.name)), shortDate(x.date), v)).join('') || '<div class="empty">Nada a classificar.</div>')}
+    ${card(list.slice(0, 50).map(({ k, x, v, attr }) => ibRow(attr, 'tag', esc(ibText(x.name)), shortDate(x.date), v) + cmSuggestHtml(k, x, rules)).join('') || '<div class="empty">Nada a classificar.</div>')}
     ${list.length > 50 ? `<p class="note">Mostrando 50 de ${list.length}.</p>` : ''}`);
 }
 function sheetProp(key) {
@@ -961,6 +964,7 @@ function sheetProp(key) {
   openSheet(`${sheetHead('Conferir proposta')}${head}
     <form data-form="ib" id="ib-form"><input type="hidden" name="key" value="${esc(key)}">
       ${p.via === 'credito' ? pick('card', 'Cartão', state.cards) : hasAccounts() ? pick('acc', 'Conta', state.accounts) : ''}
+      ${field('Categoria' + cmHint(p.name), `<select name="cat"><option value="">Automática</option>${EXP_CATS.map(k => `<option value="${k}">${CATS[k].name}</option>`).join('')}</select>`)}
       <div id="ib-prev" aria-live="polite"></div>
       <div class="btns"><button type="button" class="btn outline" data-action="close-sheet">Cancelar</button><button class="btn primary">Confirmar</button></div>
       <button type="button" class="btn ghost danger-text block" data-action="ib-drop" data-key="${esc(key)}">Descartar proposta</button>
@@ -1012,7 +1016,12 @@ document.addEventListener('submit', async e => {
   if (!ibProp(key) || ibProp(key).status !== 'waiting') { closeSheet(); return toast('Esta proposta já foi decidida'); }
   if (f.dataset.seen !== ibSeen(key, o)) { paintIb(); return toast('Os dados mudaram: confira de novo antes de confirmar'); }
   const btn = f.querySelector('.btn.primary'); btn.disabled = true; // toque duplo
+  const chose = f.dataset.cat === '1' && o.cat, prop = ibProp(key);
   const err = key.startsWith('q59:') ? await fqDecide(key, o) : ibConfirm(key, o);
   if (err) { btn.disabled = false; return toast(err); }
+  if (chose && key.startsWith('q59:')) { // WhatsApp: só ensina se a categoria foi tocada aqui
+    const target = String((fqRec(key) || {}).target || ''), x = target.startsWith('entry|') && cmItem('entries', target.slice(6));
+    if (x) { x.cat64 = { m: 'own' }; cmConfirm({ name: prop.name, cat: x.category, t: 'e:' + x.id, origin: 'queue' }); }
+  }
   save(); render(); closeSheet(); toast('Confirmado ✓');
 });

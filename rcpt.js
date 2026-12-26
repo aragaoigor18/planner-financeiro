@@ -176,6 +176,7 @@ function sheetRcptConfirm(d) {
       ${field('Banco', hasAccounts() ? `<select name="acc"><option value="">Não identificado</option>${state.accounts.map(a => `<option value="${a.id}" ${a.id === acc ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>` : `<input value="Sem contas cadastradas" disabled>`, un('bank').trim())}
     </div>
     ${field('Identificador', `<input name="ext" value="${esc(d.ext || '')}" placeholder="ID da transação (opcional)">`, un('ext').trim())}
+    ${field('Categoria (só para despesa nova)' + cmHint(d.name), `<select name="cat"><option value="">Automática</option>${EXP_CATS.map(k => `<option value="${k}">${CATS[k].name}</option>`).join('')}</select>`)}
     <div class="section-title"><span class="grow">Vincular a</span></div>
     ${ex ? `<p class="sheet-hint">Este identificador já está num lançamento registrado ou importado: o comprovante só será vinculado, sem descontar de novo.</p>` : ''}
     <label class="search">${ic('search')}<input id="rc-find" type="search" placeholder="Buscar conta ou lançamento" aria-label="Buscar conta ou lançamento"></label>
@@ -215,7 +216,8 @@ function rcApply(d, target) {
     return { kind: 'ev', id };
   }
   // avulso: despesa paga com os dados do comprovante
-  const en = { id: uid(), kind: 'expense', name: d.name, amount: d.amount, date: d.date, category: guessCategory(d.name, -d.amount, d.name) || 'outros', accountId: d.acc || null, installments: 1, ...(d.ext ? { rid: d.ext } : {}) };
+  const en = { id: uid(), kind: 'expense', name: d.name, amount: d.amount, date: d.date, category: d.cat || guessCategory(d.name, -d.amount, d.name) || 'outros', accountId: d.acc || null, installments: 1, ...(d.ext ? { rid: d.ext } : {}), ...(d.cat ? { cat64: { m: 'own' } } : cmMark(d.name)) };
+  if (d.cat) cmConfirm({ name: d.name, cat: d.cat, t: 'e:' + en.id, origin: 'receipt' });
   if (via === 'credito') { const c = cardsForAcc(d.acc)[0]; if (!c) throw new Error('Cadastre um cartão para lançar no crédito'); en.cardId = c.id; en.accountId = null; if (d.inMark) en.inMark = true; state.entries.push(en); return { kind: 'entry', id: en.id }; } // compra na fatura: não mexe no saldo agora
   state.entries.push(en);
   applyPaid({ key: 'e:' + en.id, kind: 'expense', amount: en.amount, accountId: en.accountId, date: en.date }, true, via ? { via, acc: d.acc, pd: d.date, inc: d.inc } : { inc: d.inc });
@@ -330,7 +332,7 @@ document.addEventListener('submit', async e => {
   const f = e.target; if (!f.dataset || f.dataset.form !== 'rc') return;
   e.preventDefault(); e.stopImmediatePropagation();
   const fd = Object.fromEntries(new FormData(f)), base = ui.rcDraft; if (!base) return;
-  const d = { ...base, inc: incOf(fd), inMark: fd.fat === '1', amount: parseMoney(fd.amount), date: fd.date, name: (fd.name || '').trim(), via: fd.via || '', acc: fd.acc || '', ext: (fd.ext || '').trim() };
+  const d = { ...base, cat: fd.cat || '', inc: incOf(fd), inMark: fd.fat === '1', amount: parseMoney(fd.amount), date: fd.date, name: (fd.name || '').trim(), via: fd.via || '', acc: fd.acc || '', ext: (fd.ext || '').trim() };
   if (!(d.amount > 0)) return toast('Informe o valor');
   if (!d.name) return toast('Informe o destinatário');
   if (!fd.target) return toast('Escolha a que vincular (ou deixe pendente)');

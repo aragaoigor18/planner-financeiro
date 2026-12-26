@@ -66,11 +66,14 @@ const CAT_RULES = [
   ['lazer', /cinema|ingresso|sympla|steam|playstation|xbox|show|viagem|hotel|airbnb|booking/],
 ];
 function guessCategory(text, amount, name) {
-  const learned = state.catMemory && state.catMemory[norm(name || text)];
-  if (learned) return learned;
-  const d = norm(text);
-  for (const [cat, re] of CAT_RULES) if (re.test(d)) return cat;
-  return amount > 0 ? 'outros' : 'outros';
+  if (amount > 0) { // entrada: como antes
+    const learned = state.catMemory && state.catMemory[norm(name || text)];
+    if (learned) return learned;
+    const d = norm(text), hit = CAT_RULES.find(([, re]) => re.test(d));
+    return hit ? hit[0] : 'outros';
+  }
+  const r = cmResolve(name || text, text); // despesa: só aplica regra sem dúvida; sugestão fica na Caixa (v64)
+  return r.mode === 'auto' || r.mode === 'rule' || r.mode === 'own' ? r.cat : 'outros';
 }
 const LABELS = ['pix recebido', 'pix enviado', 'pagamento de pix qr code', 'pagamento de pix', 'pix qr code', 'pagamento de fatura', 'pagamento cartao credito bce', 'pagamento cartao credito',
   'compra debito', 'compra no debito', 'pagamento de tarifa', 'pagamento de seguro', 'pagamento de boleto outros bancos', 'pagamento de boleto', 'pagamento de titulo',
@@ -277,7 +280,7 @@ function applyImport(acc, res, dec) { // dec (v61): escolhas da prévia
     const text = `${t.label} ${t.name}`;
     const type = classify(text);
     const tx = { id, accountId: acc.id, date: t.date, label: t.label, name: t.name, amount: t.amount, type,
-      category: guessCategory(text, t.amount, t.name), own: (type === 'pix' || type === 'transferencia') && isOwnTransfer(t.name), ...(t.extId ? { ext: t.extId } : {}) }; // ext: id da operação (opcional)
+      category: guessCategory(text, t.amount, t.name), own: (type === 'pix' || type === 'transferencia') && isOwnTransfer(t.name), ...(t.amount < 0 ? cmMark(t.name) : {}), ...(t.extId ? { ext: t.extId } : {}) }; // ext: id da operação (opcional)
     state.tx.push(tx); added.push(tx); seen.add(id);
     if (dec && dec.link[id]) linkStmt(acc, tx, dec.link[id]);
   }
@@ -1295,6 +1298,7 @@ function possibleDupOf(cid, ym) {
 }
 function applyInvoiceImport(card, res) {
   const ym = ymOf(res.due), today = todayStr();
+  const kept = new Map(state.cardTx.filter(t => t.cardId === card.id && t.ym === ym && (t.cat64 || (t.category || 'outros') !== 'outros')).map(t => [t.id, t]));
   state.cardTx = state.cardTx.filter(t => !(t.cardId === card.id && t.ym === ym)); // reimportar substitui a fatura
   const moved = [];
   for (const k of Object.keys(state.invoices)) { // a mesma fatura já estava em outro mês: substitui
@@ -1305,7 +1309,9 @@ function applyInvoiceImport(card, res) {
   for (const l of res.lines) {
     const base = `${l.date}|${l.amount}|${norm(l.name)}|${l.n}/${l.of}`;
     occ[base] = (occ[base] || 0) + 1;
-    state.cardTx.push({ id: card.id + '-' + ym + '-' + hashStr(base + '#' + occ[base]), cardId: card.id, ym, date: l.date, name: l.name, amount: l.amount, n: l.n, of: l.of, last4: l.last4, category: guessCategory(l.name, -l.amount, l.name) });
+    state.cardTx.push({ id: card.id + '-' + ym + '-' + hashStr(base + '#' + occ[base]), cardId: card.id, ym, date: l.date, name: l.name, amount: l.amount, n: l.n, of: l.of, last4: l.last4, category: guessCategory(l.name, -l.amount, l.name), ...(l.amount > 0 ? cmMark(l.name) : {}) });
+    const row = state.cardTx[state.cardTx.length - 1], was = kept.get(row.id); // a mesma linha mantém a categoria que tinha
+    if (was) { row.category = was.category; if (was.cat64) row.cat64 = was.cat64; else delete row.cat64; }
   }
   const sum = round2(res.lines.reduce((s, l) => s + l.amount, 0));
   state.invoices[`${card.id}:${ym}`] = { total: res.total ?? sum, due: res.due, paidPrev: res.paidPrev, importedAt: today };

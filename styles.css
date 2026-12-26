@@ -663,3 +663,6 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .warn > .cf-ic, .stale > .cf-ic, .unknown > .cf-ic { color: var(--c-warn); }
 .ok > .cf-ic { color: var(--c-success); }
 .cf-status.stale svg { color: var(--c-warn); }
+
+/* v64: memória de estabelecimentos */
+.cm-use { margin: 0 0 var(--sp-3); white-space: normal; overflow-wrap: anywhere; }

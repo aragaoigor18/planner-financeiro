@@ -54,7 +54,7 @@ function qrRead(f) {
   const d = Object.fromEntries(new FormData(f));
   const [via, dest = ''] = String(d.pay || '').split(':'), ride = d.ride || '', credit = via === 'credito';
   const money_ = parseMoney(d.amount), cents = Number.isFinite(money_) ? Math.round(money_ * 100) : 0;
-  return { via, dest, credit, ride, who: d.who || 'eu', cents, date: d.date, name: (d.name || '').trim(), cat: ride ? 'transporte' : d.cat || '',
+  return { via, dest, credit, ride, who: d.who || 'eu', cents, date: d.date, name: (d.name || '').trim(), cat: ride ? 'transporte' : d.cat || '', chose: !ride && f.dataset.cat === '1',
     n: credit && !ride ? Math.max(1, Math.min(120, Math.floor(+d.n) || 1)) : 1, first: credit && !ride ? d.first || '' : '',
     inc: d.inc == null ? undefined : d.inc === '1', det: d.det == null ? undefined : d.det === '1', other: d.other === '1', file: d.file };
 }
@@ -66,9 +66,10 @@ function qrPlan(v) {
   const card_ = v.credit && state.cards.find(c => c.id === v.dest);
   if (v.credit ? !card_ : v.dest ? !state.accounts.some(a => a.id === v.dest) : hasAccounts()) return { err: 'Escolha como pagou' };
   const amount = v.cents / 100;
-  const en = { id: 'qr60-' + qr.op, kind: 'expense', name: v.ride ? (v.ride === '99' ? '99' : 'Uber') : v.name || 'Despesa', amount, date: v.date, category: v.cat || 'outros',
+  const known = !v.cat && v.name ? cmResolve(v.name) : {}, auto = known.mode === 'auto' ? { cat: known.cat, mark: { cat64: { m: 'auto' } } } : { mark: {} }; // v64: regra aprendida
+  const en = { id: 'qr60-' + qr.op, kind: 'expense', name: v.ride ? (v.ride === '99' ? '99' : 'Uber') : v.name || 'Despesa', amount, date: v.date, category: v.cat || auto.cat || 'outros', ...(v.chose && v.cat ? { cat64: { m: 'own' } } : auto.mark),
     accountId: v.credit ? null : v.dest || null, cardId: v.credit ? v.dest : null, installments: v.n,
-    quick60: { via: v.via, at: Date.now(), pend: !v.cat }, ...(v.ride ? { ride: { app: v.ride, who: v.who, at: new Date().toISOString() } } : {}) };
+    quick60: { via: v.via, at: Date.now(), pend: !v.cat && !auto.cat }, ...(v.ride ? { ride: { app: v.ride, who: v.who, at: new Date().toISOString() } } : {}) };
   let parts = [], ask = false, note = '';
   if (v.credit) {
     if (v.first) {
@@ -97,6 +98,7 @@ function qrPlan(v) {
     const q = x && (x.q59 || x.ib58);
     if (q && q.status !== 'discarded' && q.cents === v.cents && q.date && near(q.date, v.date, 3)) sim.push(`${q.status === 'waiting' ? 'Proposta aguardando' : 'Proposta já lançada'}: ${ibText(q.name)} · ${shortDate(q.date)}`);
   }
+  if (known.mode === 'suggest') note += ` Sugestão de categoria: ${CATS[known.cat].name}.`;
   return { en, anchor, ask, sim: [...new Set(sim)], note };
 }
 const qrSig = (v, p) => JSON.stringify([v.cents, v.via, v.dest, v.date, v.n, v.first, p.err || [p.anchor, p.ask, p.sim]]);
@@ -138,6 +140,7 @@ function qrCommit(v, p) {
   if (state.entries.some(x => x.id === en.id) || (state.tomb || {})['entries|' + en.id]) return 'Este lançamento já foi registrado';
   state.entries.push(en);
   if (!en.cardId) applyPaid(qrEv(en), true, { via: v.via, acc: en.accountId, pd: en.date, inc: !!v.inc });
+  if (v.chose && v.cat) cmConfirm({ name: en.name, cat: v.cat, t: 'e:' + en.id, origin: 'quick' });
   save();
   qr.undo = { id: en.id, stamp: qrStamp(en.id), rid: null };
   return '';
@@ -148,6 +151,7 @@ function qrUndo() {
   if (qrStamp(e.id) !== u.stamp) return 'Algo mudou depois do lançamento: confira e apague pelo próprio item';
   if (!e.cardId) applyPaid(qrEv(e), false);
   state.entries = state.entries.filter(x => x.id !== e.id);
+  cmDrop('e:' + e.id);
   save();
   if (u.rid) rcRemove(u.rid).catch(() => {});
   qr.undo = null;
