@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.1.58 · caixa de entrada';
+const APP_VERSION = '1.1.59 · fila do WhatsApp';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================

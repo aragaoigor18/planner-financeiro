@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; connect-src https://identitytoolkit.googleapis.com https://firestore.googleapis.com; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Planner · enviar proposta</title>
+  <meta name="theme-color" content="#EC7000">
+  <link rel="stylesheet" href="styles.css?v=59">
+</head>
+<body>
+  <main class="wrap" id="propor">
+    <h1>Enviar proposta</h1>
+    <p class="note">Esta página só envia. Ela não mostra nenhum dado do Planner.</p>
+    <form id="propor-form" autocomplete="on">
+      <label class="field"><span>Código de destino</span><input name="dest" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>
+      <label class="field"><span>E-mail do emissor</span><input name="email" type="email" autocomplete="username" required></label>
+      <label class="field"><span>Senha do emissor</span><input name="password" type="password" autocomplete="current-password" required></label>
+      <label class="field"><span>Tipo</span><select name="kind"><option value="create">Nova</option><option value="correct">Correção</option><option value="cancel">Cancelamento</option></select></label>
+      <label class="field"><span>ID da mensagem (o mesmo em reenvio, correção e cancelamento)</span><input name="ext" maxlength="160" autocomplete="off" required></label>
+      <label class="field"><span>Item da mensagem (0 = primeiro)</span><input name="idx" type="number" min="0" max="99" value="0"></label>
+      <label class="field"><span>Versão (só correção/cancelamento: 2, 3…)</span><input name="ver" type="number" min="2" max="999" value="2"></label>
+      <label class="field"><span>Nome</span><input name="name" maxlength="120" autocomplete="off"></label>
+      <label class="field"><span>Valor (R$)</span><input name="value" inputmode="decimal" autocomplete="off" placeholder="0,00"></label>
+      <label class="field"><span>Data</span><input name="date" type="date"></label>
+      <label class="field"><span>Forma</span><select name="via"><option value="pix">Pix</option><option value="debito">Débito</option><option value="credito">Crédito</option><option value="boleto">Boleto</option><option value="transferencia">Transferência</option></select></label>
+      <label class="field"><span>Banco ou cartão (nome ou 4 últimos dígitos; nunca o número)</span><input name="hint" maxlength="40" autocomplete="off"></label>
+      <label class="field"><span>Parcelas (só crédito)</span><input name="n" type="number" min="1" max="120" value="1"></label>
+      <label class="field"><span>Primeira fatura (se informada)</span><input name="first" type="month"></label>
+      <label class="field"><span>Corrida</span><select name="ride"><option value="">Não é corrida</option><option value="uber">Uber</option><option value="99">99</option></select></label>
+      <label class="field"><span>Quem usou a corrida</span><select name="who"><option value="">Não informado</option><option value="eu">Igor</option><option value="esposa">Esposa</option></select></label>
+      <label class="field"><span>Categoria</span><select name="cat"><option value="">Não informada</option><option value="moradia">Moradia</option><option value="contas">Contas</option><option value="telefone">Telefone</option><option value="mercado">Mercado</option><option value="alimentacao">Alimentação</option><option value="transporte">Transporte</option><option value="saude">Saúde</option><option value="educacao">Educação</option><option value="lazer">Lazer</option><option value="assinaturas">Assinaturas</option><option value="outros">Outros</option></select></label>
+      <label class="field"><span>Comprovante (imagem, opcional)</span><input name="image" type="file" accept="image/*"></label>
+      <label class="field check"><input name="confirmed" type="checkbox"><span>Igor confirmou esta proposta no WhatsApp</span></label>
+      <button class="btn primary block">Enviar</button>
+      <p class="note" id="propor-out" role="status" aria-live="polite"></p>
+    </form>
+  </main>
+  <script src="fila.js?v=59"></script>
+</body>
+</html>
