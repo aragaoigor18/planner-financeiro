@@ -635,3 +635,14 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 /* v61: prévia da importação */
 #lt-box select { min-height: var(--touch); max-width: 100%; }
 #lt-box .kv { flex-wrap: wrap; gap: var(--sp-2); overflow-wrap: anywhere; }
+
+/* v62: conferência */
+.cf-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+.cf-bar .chip { min-height: var(--touch); min-width: 96px; }
+.cf-status { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-headline); min-height: var(--touch); }
+.cf-status svg { width: 24px; height: 24px; flex: 0 0 auto; }
+.cf-status.warn svg, .cf-status.unknown svg { color: var(--c-warn); }
+.cf-status.ok svg { color: var(--c-pos); }
+.cf .kv { flex-wrap: wrap; gap: var(--sp-2); overflow-wrap: anywhere; }
+.cf .btns { flex-wrap: wrap; }
+.cf .item .t, .cf .item .s { white-space: normal; overflow: visible; }

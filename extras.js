@@ -935,12 +935,13 @@ function ibItems() {
 }
 function ibHomeHtml() {
   let n = null; try { n = ibItems().length; } catch (e) { console.warn('caixa', e && e.message); } // nunca derruba o Início
-  return card(linkRow('receipt', 'Caixa de entrada', n == null ? '' : n ? `${n} pendência${n > 1 ? 's' : ''}` : 'Tudo em dia', 'ib-inbox'), 'ib-home');
+  return card(linkRow('receipt', 'Caixa de entrada', n == null ? '' : n ? `${n} pendência${n > 1 ? 's' : ''}` : 'Sem pendências', 'ib-inbox')
+    + linkRow('check', 'Conferência do dia', '', 'cf-open'), 'ib-home');
 }
 const ibRow = (attrs, icon, title, sub, value) => `<button class="item" ${attrs}><div class="ic">${ic(icon)}</div><div class="grow"><div class="t">${title}</div><div class="s">${sub}</div></div>${value == null ? '' : `<div class="v">${money(value)}</div>`}</button>`;
 function viewInbox() {
   const rows = ibItems();
-  return `${pageTitle('Caixa de entrada', 'home')}<div class="wrap">${card(rows.length ? rows.map(r => ibRow(`data-action="${r.action}" ${r.data}`, r.icon, r.action === 'ib-prop' || r.action === 'rc-open' ? esc(r.title) : r.title, r.sub, r.value)).join('') : '<div class="empty">Tudo em dia. Nada esperando decisão.</div>', 'ib-list')}${card(linkRow('clip', 'Fila WhatsApp', fqKeys().length ? '' : 'Configurar', 'fq-open'))}</div>`;
+  return `${pageTitle('Caixa de entrada', 'home')}<div class="wrap">${card(linkRow('check', 'Conferência do dia', '', 'cf-open'))}${card(rows.length ? rows.map(r => ibRow(`data-action="${r.action}" ${r.data}`, r.icon, r.action === 'ib-prop' || r.action === 'rc-open' ? esc(r.title) : r.title, r.sub, r.value)).join('') : '<div class="empty">Tudo em dia. Nada esperando decisão.</div>', 'ib-list')}${card(linkRow('clip', 'Fila WhatsApp', fqKeys().length ? '' : 'Configurar', 'fq-open'))}</div>`;
 }
 function sheetUncat() {
   const list = ibUncat().sort((a, b) => b.x.date.localeCompare(a.x.date));
@@ -995,7 +996,7 @@ document.addEventListener('click', e => {
   if (action === 'ib-inbox') { ui.tab = 'inbox'; render(); scrollTo(0, 0); }
   else if (action === 'ib-prop') key.startsWith('q59:') ? sheetFqProp(key) : sheetProp(key);
   else if (action === 'ib-uncat') sheetUncat();
-  else if (action === 'ib-card') { ui.tab = 'cards'; ui.cardIdx = +i; ui.invYm = ym; render(); scrollTo(0, 0); }
+  else if (action === 'ib-card') { ui.tab = 'cards'; ui.cardIdx = +i; ui.cardYm = ym; render(); scrollTo(0, 0); }
   else if (action === 'ib-drop' && confirm('Descartar esta proposta? Nada será lançado.')) {
     const end = err => { render(); closeSheet(); toast(err || 'Proposta descartada'); };
     if (key.startsWith('q59:')) fqDecide(key, {}, true).then(end);

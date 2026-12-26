@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.1.61 · recuperar esquecidos';
+const APP_VERSION = '1.1.62 · conferência diária e semanal';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -412,7 +412,7 @@ function renderTabs() {
 }
 function render() {
   renderTabs();
-  const v = { home: viewHome, ext: viewExt, cal: viewCal, pay: viewPay, cards: viewCards, menu: viewMenu, profile: viewProfile, bills: viewBills, rides: viewRides, report: viewReport, rcpt: typeof viewRcpt === 'function' ? viewRcpt : viewHome, inbox: typeof viewInbox === 'function' ? viewInbox : viewHome, assist: typeof viewAssist === 'function' ? viewAssist : viewHome }[ui.tab] || viewHome;
+  const v = { home: viewHome, ext: viewExt, cal: viewCal, pay: viewPay, cards: viewCards, menu: viewMenu, profile: viewProfile, bills: viewBills, rides: viewRides, report: viewReport, conf: viewConf, rcpt: typeof viewRcpt === 'function' ? viewRcpt : viewHome, inbox: typeof viewInbox === 'function' ? viewInbox : viewHome, assist: typeof viewAssist === 'function' ? viewAssist : viewHome }[ui.tab] || viewHome;
   // Uma tela que falhar ao desenhar não deixa o app em branco: mostra o erro e caminhos de volta
   let html;
   try { html = v(); } catch (e) {

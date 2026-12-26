@@ -874,7 +874,7 @@ function sheetMkList() {
 function sheetMk(id) {
   settlePaidAdj();
   const a = state.accounts.find(x => x.id === id); if (!a) return;
-  openSheet(`${sheetHead('Conferir ' + esc(a.name))}
+  openSheet(`${sheetHead('Conferir ' + esc(ibText(a.name)))}
     <form data-form="mk" id="mk-form"><input type="hidden" name="id" value="${a.id}"><input type="hidden" name="seen" value="${accBal(a)}">
       <p class="sheet-hint">Abra o app do banco e digite o <b>saldo disponível agora</b>.${a.bank === 'mercadopago' ? ' Conta de trabalho: fica separada das contas pessoais.' : ''}</p>
       ${field('Saldo no banco', '<input name="balance" inputmode="decimal" placeholder="0,00" required>', 'money')}
