@@ -899,7 +899,7 @@ function ibUncat() {
   const open = x => (x.category || 'outros') === 'outros' && !mem[norm(x.name)] && x.date >= since;
   return [...state.tx.filter(t => t.amount < 0 && !t.own && !t.matched && t.type !== 'fatura' && open(t)).map(t => ({ x: t, v: -t.amount, attr: `data-tx="${esc(t.id)}"` })),
     ...state.cardTx.filter(t => t.amount > 0 && open(t)).map(t => ({ x: t, v: t.amount, attr: `data-ctx="${esc(t.id)}"` })),
-    ...state.entries.filter(e => String(e.id).startsWith('ib-') && open(e)).map(e => ({ x: e, v: e.amount, attr: `data-action="edit-entry" data-id="${esc(e.id)}"` }))];
+    ...state.entries.filter(e => e.quick60 ? e.quick60.pend && (e.category || 'outros') === 'outros' : String(e.id).startsWith('ib-') && open(e)).map(e => ({ x: e, v: e.amount, attr: `data-action="edit-entry" data-id="${esc(e.id)}"` }))];
 }
 function ibItems() {
   const rows = [], add = (icon, title, sub, action, data = '', value = null) => rows.push({ icon, title, sub, action, data, value });

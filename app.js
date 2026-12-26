@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.1.59 · fila do WhatsApp';
+const APP_VERSION = '1.1.60 · lançamento rápido';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -811,7 +811,7 @@ function formEntry(kind, e = {}, preset = {}) {
     <input type="hidden" name="id" value="${e.id || ''}"><input type="hidden" name="kind" value="${kind}">
     ${field('Descrição', `<input name="name" required placeholder="${inc ? 'Ex.: Freela, reembolso' : 'Ex.: Mercado, farmácia'}" value="${esc(e.name || '')}">`)}
     <div class="fields2">
-      ${field(inc ? 'Valor' : 'Valor total', `<input name="amount" inputmode="decimal" required placeholder="0,00" pattern="[0-9.,]*[1-9][0-9.,]*" title="Valor maior que zero" value="${fmtInput(e.amount)}">`, 'money')}
+      ${field(inc ? 'Valor' : 'Valor total', `<input name="amount" ${state.hidden ? 'class="qr-mask" ' : ''}inputmode="decimal" required placeholder="0,00" pattern="[0-9.,]*[1-9][0-9.,]*" title="Valor maior que zero" value="${fmtInput(e.amount)}">`, 'money')}
       ${field('Data', `<input name="date" type="date" required value="${e.date || preset.date || todayStr()}">`)}
     </div>
     ${inc ? (accOpts ? field('Recebido em', `<select name="payWith">${opts}</select>`) : '') : `<div class="fields2">
@@ -998,6 +998,7 @@ document.addEventListener('click', e => {
     case 'new':
       if (ds.kind === 'card') formCard();
       else if (ds.kind === 'recurring') formRecurring();
+      else if (ds.kind === 'expense' && !ds.card && !ds.date && typeof sheetQuick === 'function') sheetQuick();
       else if (ds.kind === 'recurring-income') formRecurring({ kind: 'income' });
       else formEntry(ds.kind, {}, { date: ds.date, card: ds.card });
       break;
@@ -1118,6 +1119,7 @@ document.addEventListener('submit', e => {
       const po = wasPaid && !reconciled ? payOpts(key) : null; // forma/banco informados continuam
       if (wasPaid && !reconciled) setPaid(evOf(old), false); // desfaz o ajuste antigo…
       Object.assign(old, en);
+      if (old.quick60) old.quick60 = { ...old.quick60, pend: false }; // v60: salvar na edição classifica
       if (String(old.id).startsWith('ib-') && old.category === 'outros') (state.catMemory ||= {})[norm(old.name)] = 'outros'; // v58: classificado
       if (wasPaid && !reconciled && !old.cardId) setPaid(evOf(old), true, { ...po, inc }); // …e refaz com o valor/conta/data novos
     } else {
