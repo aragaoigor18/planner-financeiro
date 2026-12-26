@@ -933,9 +933,14 @@ function ibItems() {
     if (r && s.calc != null && s.calc !== r.lr57.bankC) add('card', `${esc(ibText(c.name))} · limite diferente do banco`, lrStale(r, s) ? 'Referência antiga · conferir no banco' : 'Entender a diferença', 'lr-why', `data-id="${c.id}"`, state.hidden ? 0 : Math.abs(s.calc - r.lr57.bankC) / 100);
     const rev = limScan(c).review;
     if (rev.length) add('card', `${esc(ibText(c.name))} · ${rev.length} fatura${rev.length > 1 ? 's' : ''} antiga${rev.length > 1 ? 's' : ''} a conferir`, 'Paga ou ainda em aberto?', 'lim', `data-id="${c.id}"`);
-    for (const ym of new Set(Object.entries(state.paidAdj || {}).filter(([k, x]) => k.startsWith('fm:') && x && x.fm && x.fm.card === c.id).map(([, x]) => x.fm.ym))) {
-      const inv = invoice(c, ym);
-      if (inv.mk && !inv.paid && Math.abs(inv.semDet) >= 0.01) add('card', `${esc(ibText(c.name))} · fatura de ${monthYear(ym)}`, semDetLabel(inv.semDet) + ' · conferir compras', 'ib-card', go(ym), Math.abs(inv.semDet));
+    const months = [...Object.entries(state.paidAdj || {}).filter(([k, x]) => k.startsWith('fm:') && x && x.fm && x.fm.card === c.id).map(([, x]) => x.fm.ym),
+      ...Object.keys(state.invoices || {}).filter(k => k.startsWith(c.id + ':')).map(k => k.slice(c.id.length + 1))];
+    for (const ym of new Set(months)) { // v67: uma linha por cartão e mês, com diferença e compras a comparar
+      const inv = invoice(c, ym), twin = state.invoices[`${c.id}:${ym}`] && twinCard67(c.id, ym);
+      if (twin) add('warn', `${esc(ibText(c.name))} · fatura de ${monthYear(ym)}`, 'Mesma fatura em outro cartão cadastrado', 'ib-card', go(ym));
+      if (inv.paid) continue;
+      const gap = Math.abs(inv.semDet) >= 0.01, n = typeof cmp67 === 'function' ? cmp67(c, ym).n : 0;
+      if (gap || n) add('card', `${esc(ibText(c.name))} · fatura de ${monthYear(ym)}`, [gap ? semDetLabel(inv.semDet) : '', n ? `${n} compra(s) para comparar` : 'conferir compras'].filter(Boolean).join(' · '), 'ib-card', go(ym), gap ? Math.abs(inv.semDet) : null);
     }
     for (const r of rows.slice(from)) r.card = c.id; // v63: a Conferência liga a linha ao cartão
   });

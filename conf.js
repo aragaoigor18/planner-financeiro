@@ -70,8 +70,11 @@ function cfCard(t, c, inboxRows, month) { // v66: month = competência escolhida
     }),
     ...cfDim('Detalhamento', () => {
       const v = read();
-      if (!v.mk || v.paid) return [];
-      return [Math.abs(v.semDet) >= 0.01 ? ['warn', semDetLabel(v.semDet), 'open-card-id', at] : ['ok', 'Compras conferem com o total', 'open-card-id', at]];
+      if (v.paid) return [];
+      const rows = typeof cmp67 === 'function' && cmp67(c, ym).n ? [['warn', 'Há compras para comparar', 'open-card-id', at]] : [];
+      if (Math.abs(v.semDet) >= 0.01) rows.push(['warn', semDetLabel(v.semDet), 'open-card-id', at]);
+      else if (v.mk) rows.push(['ok', 'Compras conferem com o total', 'open-card-id', at]);
+      return rows;
     }),
     ...cfDim('Importação', () => {
       read();

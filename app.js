@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.1.66 · fechamento do mês';
+const APP_VERSION = '1.1.67 · faturas e limite';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -183,42 +183,57 @@ function installmentsOf(e, c) {
   const base = Math.floor(cents / n), rest = cents - base * n, first = firstYm(e, c);
   return Array.from({ length: n }, (_, i) => ({ ym: ymAdd(first, i), amount: (base + (i === 0 ? rest : 0)) / 100, n: i + 1, of: n }));
 }
+// v67: chave de uma compra lançada numa competência (decisão "já está no total" em invoices[k].in67)
+const ref67 = x => `${x.e.id}|${x.p.n}/${x.p.of}|${Math.round(x.p.amount * 100)}`;
+// v67: vínculo escolhido só vale enquanto quantidade de parcelas e valor conferem
+const linkOk = (x, e, c) => { const l = installmentsOf(e, c); return l.length === x.p.of && (l.some(p => Math.abs(p.amount - x.p.amount) < 0.05) || pcSame(x, e)); };
 function invoice(c, ym) {
   const items = [];
-  const impd = importedInvoiceItems(c, ym), pool = impd.filter(x => !x.proj).map(x => x.e);
-  const taken = new Set(); // linha importada/prevista já casada com uma compra parcelada
-  for (const e of state.entries) {
-    if (e.cardId !== c.id) continue;
-    const n = e.installments || 1, close = t => Math.abs(toDate(t.date) - toDate(e.date)) <= 3 * 864e5;
-    const li = impd.find(x => !x.proj && !taken.has(x) && x.e.link === e.id); // v61: vínculo escolhido na importação
-    if (li) { taken.add(li); li.e.man = e; const j = pool.indexOf(li.e); if (j >= 0) pool.splice(j, 1); continue; }
-    if (e.first) { // parcelas corrigidas: a compra substitui a linha importada/prevista, qualquer que seja a numeração do banco
-      const i = impd.findIndex(x => !taken.has(x) && pcSame(x, e));
-      if (i >= 0) { const [x] = impd.splice(i, 1), j = pool.indexOf(x.e); if (j >= 0) pool.splice(j, 1); }
-    } else if (pool.length && n === 1) { // já veio na fatura importada?
-      const i = pool.findIndex(t => t.link === undefined && Math.abs(t.amount - e.amount) < 0.01 && close(t));
-      if (i >= 0) { pool[i].man = e; pool.splice(i, 1); continue; } // man: a conferência da fatura usa a compra lançada
-    }
-    if (!e.first && n > 1 && installmentsOf(e, c).some(p => p.ym === ym)) { // parcelada lançada inteira × parcela importada ou prevista
-      const x = impd.find(x => !taken.has(x) && (x.e.link === undefined || x.e.link === e.id) && x.p.of === n && Math.abs(x.e.amount - e.amount) < 0.01 * n && close(x.e));
-      if (x) { taken.add(x); x.e.man = e; continue; }
+  const impd = importedInvoiceItems(c, ym);
+  const taken = new Set(), linked = new Set(); // linha importada/prevista já casada com uma compra
+  const mine = state.entries.filter(e => e.cardId === c.id);
+  for (const e of mine) { // o vínculo escolhido vem antes de qualquer outra regra
+    const li = impd.find(x => !x.proj && !taken.has(x) && x.e.link === e.id && linkOk(x, e, c));
+    if (li) { taken.add(li); linked.add(e.id); li.e.man = e; }
+  }
+  const parc = e => !!e.first || ((e.installments || 1) > 1 && installmentsOf(e, c).some(p => p.ym === ym));
+  for (const e of mine) {
+    if (linked.has(e.id)) continue;
+    let cov = false; // a compra tomou o lugar de uma linha do banco: já está no total dele
+    if (parc(e)) { // parcelada ou corrigida: casa sozinha só quando não há dúvida (uma linha para uma compra). link '' proíbe
+      let x = impd.find(x => !taken.has(x) && x.e.link === e.id && linkOk(x, e, c));
+      if (!x) {
+        const hit = impd.filter(x => !taken.has(x) && x.e.link === undefined && pcSame(x, e));
+        if (hit.length === 1 && mine.filter(o => !linked.has(o.id) && parc(o) && pcSame(hit[0], o)).length === 1) x = hit[0];
+      }
+      if (x) {
+        if (!e.first) { taken.add(x); x.e.man = e; continue; }
+        impd.splice(impd.indexOf(x), 1); cov = !x.proj; // parcelas corrigidas: a compra substitui a linha
+      }
     }
     // parcela já paga fora do app: só aparece em fatura marcada como paga (não cobra nem ocupa limite de novo)
-    for (const p of installmentsOf(e, c)) if (p.ym === ym && (p.n > (e.paidN || 0) || state.paid[`c:${c.id}:${ym}`])) items.push({ e, p });
+    for (const p of installmentsOf(e, c)) if (p.ym === ym && (p.n > (e.paidN || 0) || state.paid[`c:${c.id}:${ym}`])) items.push({ e, p, cov });
   }
   items.push(...impd);
   items.sort((a, b) => b.e.date.localeCompare(a.e.date));
   if ((state.skipInv || {})[`c:${c.id}:${ym}`]) items.length = 0; // fatura marcada como inexistente
-  const imp = state.invoices[`${c.id}:${ym}`];
-  const mk = (state.skipInv || {})[`c:${c.id}:${ym}`] ? null : fmActive(c.id, ym); // fatura conferida com o banco
+  const skip = (state.skipInv || {})[`c:${c.id}:${ym}`];
+  const imp = skip ? null : state.invoices[`${c.id}:${ym}`];
+  const mk = skip ? null : fmActive(c.id, ym); // fatura conferida com o banco
   const sum = l => round2(l.reduce((s, x) => s + x.p.amount, 0));
-  const detail = sum(items), fresh = mk ? sum(items.filter(x => fmIsNew(mk, x))) : 0;
-  const total = mk ? round2(mk.fm.total + fresh) : !items.length && !imp ? 0 : imp ? imp.total : detail;
-  const semDet = mk ? round2(mk.fm.total - (detail - fresh)) : 0; // o que o banco mostra e ainda não tem compra
+  // v67: uma referência por mês. Marco conferido, senão total do banco do arquivo, senão a soma das linhas
+  const base = mk ? mk.fm.total : imp && imp.basis67 !== 'sum' && imp.total != null ? imp.total : null;
+  const kind = mk ? 'mark' : base == null ? 'lines' : imp.basis67 ? 'bank' : 'legacy';
+  const added = mk ? items.filter(x => fmIsNew(mk, x))
+    : base == null || (kind === 'legacy' && state.paid[`c:${c.id}:${ym}`]) ? [] // fatura paga antiga não muda
+      : items.filter(x => !x.imp && !x.cov && (imp.in67 || {})[ref67(x)] !== true);
+  const detail = sum(items);
+  const total = base == null ? detail : round2(base + sum(added));
+  const semDet = base == null ? 0 : round2(total - detail); // o que o banco mostra e ainda não tem compra
   const key = `c:${c.id}:${ym}`;
   const t = todayStr(), closing = cardClosing(c, ym), due = cardDue(c, ym);
   const status = state.paid[key] ? 'paga' : !mk && !imp && t <= due && items.length && items.every(x => x.proj) ? 'prevista' : total <= 0 && t > closing ? 'sem compras' : t > closing ? (t > due ? 'vencida' : 'fechada') : 'aberta';
-  return { ym, items, total, key, due, closing, paid: !!state.paid[key], status, mk, detail, semDet };
+  return { ym, items, total, key, due, closing, paid: !!state.paid[key], status, mk, detail, semDet, kind, added };
 }
 const openInvoiceYm = c => invoiceYmFor(c, todayStr());
 // Melhor dia de compra: o dia seguinte ao fechamento (a compra já cai na fatura seguinte)
@@ -236,7 +251,7 @@ function limScan(c) {
   let cents = 0; const review = [];
   for (let ym = lo; ym <= hi; ym = ymAdd(ym, 1)) {
     if (state.paid[`c:${c.id}:${ym}`] || (state.skipInv || {})[`c:${c.id}:${ym}`]) continue;
-    const inv = invoice(c, ym), v = Math.round((inv.mk ? inv.total : inv.detail) * 100); // conferida: vale o total do banco
+    const inv = invoice(c, ym), v = Math.max(0, Math.round(inv.total * 100)); // crédito de um mês não libera limite de outro
     if (ym < floor && !inv.mk && !(state.paidAdj || {})[`lim:${c.id}:${ym}`]) { if (v > 0) review.push({ ym, total: v / 100 }); continue; }
     cents += v;
   }
@@ -680,6 +695,7 @@ function viewCards() {
   const ym = ui.cardYm || openInvoiceYm(c);
   const inv = invoice(c, ym), used = cardUsed(c);
   const statusLbl = { aberta: 'Fatura aberta', fechada: 'Fatura fechada', vencida: 'Fatura vencida', paga: 'Fatura paga', 'sem compras': 'Fatura sem compras', prevista: 'Fatura prevista (parcelas)' }[inv.status] || 'Fatura';
+  const credit = !state.hidden && inv.total < 0 && !inv.paid;
   const badge = inv.status === 'paga' ? 'ok' : inv.status === 'vencida' ? 'late' : inv.status === 'fechada' ? 'soon' : '';
   const groups = {};
   for (const x of inv.items) (groups[x.e.date] ||= []).push(x);
@@ -695,16 +711,16 @@ function viewCards() {
   // 1) Fatura do mês: a peça principal
   const dupOf = hasImp ? possibleDupOf(c.id, ym) : null;
   const dupHtml = dupOf ? `<div class="alert-strip warn dup-strip" role="status">${ic('warn')}<span class="grow"><b>Possível fatura repetida.</b> A maior parte das compras desta fatura também está na fatura de ${monthYear(dupOf)}.</span></div>
-    <div class="btns btns-flush"><button class="btn outline danger-text" data-action="del-dup-inv" data-id="${c.id}" data-ym="${ym}" data-dup="${dupOf}">Excluir esta cópia</button><button class="btn ghost" data-action="inv-go" data-ym="${dupOf}">Ver ${monthLabel(dupOf)}</button></div>` : '';
+    <div class="btns btns-flush">${lock67(c.id, ym) ? '' : `<button class="btn outline danger-text" data-action="del-dup-inv" data-id="${c.id}" data-ym="${ym}" data-dup="${dupOf}">Excluir esta cópia</button>`}<button class="btn outline" data-action="keep67" data-id="${c.id}" data-ym="${ym}" data-dup="${dupOf}">São diferentes</button><button class="btn ghost" data-action="inv-go" data-ym="${dupOf}">Ver ${monthLabel(dupOf)}</button></div>` : '';
   const invCard = card(`
     <div class="monthnav inv-nav">
       <button class="icon-btn" data-action="inv-prev" aria-label="Fatura anterior">${ic('left')}</button>
       <h2>${monthYear(ym)}</h2>
       <button class="icon-btn" data-action="inv-next" aria-label="Próxima fatura">${ic('right')}</button>
     </div>
-    <div class="row"><span class="grow sum-lbl">${statusLbl}</span><span class="badge ${badge}">${inv.status}</span></div>
+    <div class="row"><span class="grow sum-lbl">${credit ? 'Crédito na fatura' : statusLbl}</span><span class="badge ${badge}">${credit ? 'crédito' : inv.status}</span></div>
     <div class="sum-value">${money(inv.total)}</div>
-    ${fmSummary(c, inv)}
+    ${fmSummary(c, inv)}${typeof cmpBtn67 === 'function' ? cmpBtn67(c, ym) : ''}
     <div class="inv-dates"><span>Fecha ${shortDate(inv.closing)}</span><span>Vence ${shortDate(inv.due)}</span><span class="best">Melhor compra: dia ${bestBuyDay(c)}</span></div>
     <div class="btns">
       ${inv.total > 0 ? `<button class="btn primary" data-action="toggle-inv" data-key="${inv.key}">${inv.paid ? 'Desmarcar' : 'Marcar paga'}</button>` : ''}
@@ -1061,6 +1077,7 @@ document.addEventListener('click', e => {
       break;
     }
     case 'del-dup-inv': {
+      if (lock67(ds.id, ds.ym)) { toast('Esta fatura tem registros seus: não dá para excluir como cópia'); break; }
       if (!confirm(`Excluir a fatura importada de ${monthYear(ds.ym)}? As mesmas compras continuam na fatura de ${monthYear(ds.dup)}.`)) break;
       removeImportedInvoice(ds.id, ds.ym); logDedupe(`${cardName(ds.id)} ${ds.ym} = ${ds.dup} (você confirmou)`); save(); render(); toast('Cópia excluída');
       break;

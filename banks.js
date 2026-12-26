@@ -638,7 +638,7 @@ function pcPreview(c, base, after) {
     const saved = state.entries;
     if (entry) state.entries = saved.some(x => x.id === entry.id) ? saved.map(x => x.id === entry.id ? entry : x) : [...saved, entry];
     try {
-      return { used: cardUsed(c), m: months.map(ym => { const i = invoice(c, ym); return { total: i.total, semDet: i.mk ? i.semDet : null, p: i.items.filter(mine).map(x => `${x.p.n}/${x.p.of} de ${money(x.p.amount)}`).join(', ') }; }) };
+      return { used: cardUsed(c), m: months.map(ym => { const i = invoice(c, ym); return { total: i.total, semDet: i.kind === 'lines' ? null : i.semDet, p: i.items.filter(mine).map(x => `${x.p.n}/${x.p.of} de ${money(x.p.amount)}`).join(', ') }; }) };
     } finally { state.entries = saved; }
   };
   const A = shot(null), B = shot(after), arrow = (x, y) => x === y ? x : `${x} → <b>${y}</b>`;
@@ -788,9 +788,15 @@ function fmUndo(card, ym) { // só a última, uma vez: volta a valer a conferên
   state.paidAdj[m.key] = { amt: 0, acc: null, at: m.at, fm: { ...m.fm, undoAt: Date.now() } };
   return true;
 }
-const semDetLabel = v => v < 0 ? 'Ajuste de conciliação' : 'Sem detalhamento';
+const semDetLabel = v => state.hidden ? 'Diferença' : v < 0 ? 'Ajuste de conciliação' : 'Sem detalhamento';
 function fmSummary(c, inv) {
-  if (!inv.mk) return '';
+  if (!inv.mk) { // v67: total do arquivo, sem conferência
+    if (inv.kind === 'lines') return '';
+    const gap = Math.abs(inv.semDet) >= 0.01, n = inv.added.length;
+    return (gap ? `<div class="kv"><span class="grow">Compras identificadas</span><b>${money(inv.detail)}</b></div><div class="kv"><span class="grow">${semDetLabel(inv.semDet)}</span><b>${signed(inv.semDet)}</b></div>` : '')
+      + (n ? `<p class="note">${n} compra(s) lançada(s) à mão somam além do total do arquivo: ${money(round2(inv.added.reduce((s, x) => s + x.p.amount, 0)))}.</p>` : '')
+      + (inv.kind === 'legacy' && !inv.paid ? '<p class="note">Total de uma importação anterior. Confira se ele já inclui as compras lançadas à mão.</p>' : '');
+  }
   const imp = state.invoices[`${c.id}:${inv.ym}`];
   return `<div class="kv"><span class="grow">Compras identificadas</span><b>${money(inv.detail)}</b></div>
     <div class="kv"><span class="grow">${semDetLabel(inv.semDet)}</span><b>${signed(inv.semDet)}</b></div>
@@ -824,7 +830,7 @@ function paintFatPrev() {
   box.innerHTML = card(line('Compras identificadas', money(inv.detail)) + line('Total no banco', r.ok ? money(r.total) : '—')
     + line(r.ok ? semDetLabel(diff) : 'Diferença', r.ok ? signed(diff) : '—') + line('Referência', `${toDate(todayStr()).toLocaleDateString('pt-BR')} às ${hm(Date.now())}`)
     + (r.ok ? `<div class="sep"></div>${line('Fatura no Planner', `${money(inv.total)} → ${money(r.total)}`)}
-      ${c.limit ? line('Limite disponível', `${money(c.limit - used)} → ${money(c.limit - used + (inv.mk ? inv.total : inv.detail) - r.total)}`) : ''}
+      ${c.limit ? line('Limite disponível', `${money(c.limit - used)} → ${money(c.limit - used + Math.max(0, inv.total) - Math.max(0, r.total))}`) : ''}
       <p class="note">Não cria compra nem parcela e não mexe no saldo da conta. Compra antiga que você lançar depois só detalha; compra nova soma.</p>` : ''));
 }
 for (const ev of ['input', 'change']) document.addEventListener(ev, e => { if (e.target.closest('#fat-form')) paintFatPrev(); });
@@ -856,7 +862,7 @@ function fatAsk(f) {
   if (t === 'rc') { const tg = d.target || 'pending'; return d.via === 'credito' && (tg === 'avulso' || (tg.startsWith('ev:') && !state.paid[tg.slice(3)])) ? [(cardsForAcc(d.acc)[0] || {}).id, d.date] : null; }
   return null;
 }
-const signed = v => (v > 0 ? '+ ' : v < 0 ? '- ' : '') + money(Math.abs(v));
+const signed = v => (state.hidden ? '' : v > 0 ? '+ ' : v < 0 ? '- ' : '') + money(Math.abs(v));
 function sheetMkList() {
   const group = (title, accs) => {
     if (!accs.length) return '';
@@ -1131,7 +1137,7 @@ async function handleImportFile(file) {
       st.innerHTML = card(`<div class="row"><span class="mc"><i></i><i></i></span><span class="grow strong">${res.bank !== 'outro' ? 'Fatura ' + esc(BANKS[res.bank].name) : res.source === 'sheet' ? 'Fatura em planilha' : 'Fatura do cartão'}</span></div>
         <div class="mt-3">${field('Colocar no cartão', `<select id="imp-card">${state.cards.map(x => `<option value="${x.id}" ${c && x.id === c.id ? 'selected' : ''}>${esc(x.name)}${x.last4 ? ' · final ' + esc(x.last4) : ''}</option>`).join('')}<option value="" ${c ? '' : 'selected'}>+ Criar novo cartão</option></select>`)}</div>
         ${res.due ? `<div class="small mt-2">${monthYear(ym)} · vence em ${shortDate(res.due)}</div>` : `<div class="note">A planilha não informa o vencimento. Confira o mês da fatura:</div>${ymSel}`}
-        <div class="kv mt-2"><span class="grow">Total da fatura</span><b>${money(res.total)}</b></div>
+        <div class="kv mt-2"><span class="grow">${res.basis === 'sum' ? 'Soma das compras do arquivo' : 'Total da fatura'}</span><b>${money(res.total ?? round2(res.lines.reduce((s, l) => s + l.amount, 0)))}</b></div>
         <div class="kv"><span class="grow">${res.lines.length} lançamentos (${parc} parcelados)</span><b>${money(purchases)}</b></div>
         ${res.consumos != null ? `<div class="note ${ok ? 'pos' : 'neg'}">${ok ? '✓ Soma das compras confere com o resumo da fatura' : 'Atenção: a soma das compras não bate com o resumo (' + money(res.consumos) + ')'}</div>` : ''}
         ${again ? '<div class="note">Esta fatura já foi importada.</div>' : ''}<div id="lt-box"></div>`);
@@ -1211,7 +1217,7 @@ function parseCardInvoice(pages, bank) {
     lines.push({ date: `${year}-${dm[2]}-${dm[1]}`, name: titleCase(name), amount: round2(amount), n: inst ? +inst[1] : 1, of: inst ? +inst[2] : 1, last4: sec === 'card' ? last4 : '' });
   }
   if (!lines.length) throw new Error('Não encontrei compras nesta fatura.');
-  return { kind: 'card', bank, due, total, limit: lim ? parseBR(lim) : null, closingDay, dueDay: +dd, consumos: cons ? parseBR(cons[5]) : null, paidPrev: pm ? parseBR(pm[1]) : null, lines };
+  return { kind: 'card', bank, due, total, basis: total == null ? 'sum' : 'bank', limit: lim ? parseBR(lim) : null, closingDay, dueDay: +dd, consumos: cons ? parseBR(cons[5]) : null, paidPrev: pm ? parseBR(pm[1]) : null, lines };
 }
 const ctxEntry = t => ({ id: t.id, name: t.name, date: t.date, category: t.category, amount: round2(t.amount * t.of), link: t.link });
 function importedInvoiceItems(c, ym) {
@@ -1244,43 +1250,50 @@ function refundPaid(key) { // fatura marcada como paga à mão e depois excluíd
   if (adj) delete state.paidAdj[key]; // o saldo é recalculado sem ele
   delete state.paid[key];
 }
-function removeImportedInvoice(cardId, ym) {
-  refundPaid(`c:${cardId}:${ym}`);
+function dropImport67(cardId, ym) { // só as linhas e o registro da importação: não toca em pagamento
   state.cardTx = state.cardTx.filter(t => !(t.cardId === cardId && t.ym === ym));
   delete state.invoices[`${cardId}:${ym}`];
+}
+function removeImportedInvoice(cardId, ym) { // exclusão pedida pela pessoa
+  refundPaid(`c:${cardId}:${ym}`);
+  dropImport67(cardId, ym);
   delete state.paid[`c:${cardId}:${ym}`];
 }
-// Limpa cópias que já existem: fica a versão do mês mais recente.
-// Seção 1, item 2: sozinho, só apaga cópia IDÊNTICA (mesmas compras, mesma quantidade e mesmo total).
-// Parecida mas não idêntica (60% ou mais das compras) não some: o cartão mostra um aviso para você decidir.
-// Item 14: no MESMO cartão vale a comparação normal (fatura importada no mês errado). Entre cartões DIFERENTES
-// só é cópia se for o mesmo cartão físico cadastrado duas vezes (mesmo final, ou mesmo nome) E as compras e o
-// total forem idênticos — assim a fatura legítima de outro cartão nunca é apagada por ter compras parecidas.
-function identicalInvoice(a, b, la, lb) {
-  if (la.length !== lb.length || !la.length) return false;
-  const ia = state.invoices[`${a.cid}:${a.ym}`] || {}, ib = state.invoices[`${b.cid}:${b.ym}`] || {};
-  if (Math.abs((ia.total || 0) - (ib.total || 0)) >= 0.01) return false;
-  const pool = {}; for (const l of lb) { const k = txSig(l); pool[k] = (pool[k] || 0) + 1; }
-  return la.every(l => pool[txSig(l)]-- > 0);
+// v67: nada é apagado sozinho. O app só avisa; quem decide é a pessoa.
+const lines67 = (cid, ym) => state.cardTx.filter(t => t.cardId === cid && t.ym === ym);
+const alike67 = (a, b) => sameInvoice(a, b) || sameInvoice(b, a);
+// "Manter as duas": hash do par (conteúdo das duas); mudou alguma, a pergunta volta
+function pair67(cid, a, b) {
+  const sig = ym => `${ym}|${round2((state.invoices[`${cid}:${ym}`] || {}).total || 0)}|${lines67(cid, ym).map(txSig).sort().join(';')}`;
+  return hashStr(cid + '#' + [sig(a), sig(b)].sort().join('#'));
 }
+const kept67 = (cid, a, b) => { const h = pair67(cid, a, b); return [a, b].some(y => ((state.invoices[`${cid}:${y}`] || {}).keep67 || []).includes(h)); };
+function keep67(cid, a, b) { // grava no mês a
+  const inv = state.invoices[`${cid}:${a}`]; if (inv) inv.keep67 = [...new Set([...(inv.keep67 || []), pair67(cid, a, b)])];
+}
+// Por que a fatura importada deste mês não pode ser substituída nem tratada como cópia
+function lock67(cid, ym) {
+  const k = `c:${cid}:${ym}`, A = state.paidAdj || {};
+  if (state.paid[k]) return 'está paga';
+  if (A[k]) return 'tem pagamento registrado';
+  if (fmList(cid, ym).some(m => !m.fm.undoAt)) return 'foi conferida com o banco';
+  if (A[`lim:${cid}:${ym}`]) return 'foi confirmada como ainda em aberto';
+  if ((state.skipInv || {})[k]) return 'está marcada como inexistente';
+  if (lines67(cid, ym).some(t => t.link !== undefined || (t.cat64 && t.cat64.m !== 'auto'))) return 'tem vínculos ou categorias escolhidos por você';
+  if (Object.keys((state.invoices[`${cid}:${ym}`] || {}).in67 || {}).length) return 'tem decisões suas sobre compras';
+  if (typeof rcLive === 'function' && rcLive().some(r => r.link && r.link.id === k)) return 'tem comprovante';
+  return '';
+}
+// Mesmo cartão físico cadastrado duas vezes (mesmo final, ou mesmo nome) com fatura idêntica: só avisa
 function sameCardTwice(cidA, cidB) {
   const A = state.cards.find(c => c.id === cidA), B = state.cards.find(c => c.id === cidB);
   if (!A || !B) return false;
   return (A.last4 && B.last4) ? A.last4 === B.last4 : norm(A.name) === norm(B.name);
 }
-function dedupeImportedInvoices() {
-  const all = Object.keys(state.invoices).map(k => { const [cid, ym] = k.split(':'); return { cid, ym, at: state.invoices[k].importedAt || '' }; })
-    .filter(x => state.cards.some(c => c.id === x.cid))
-    .sort((a, b) => a.ym.localeCompare(b.ym) || a.at.localeCompare(b.at));
-  const lines = x => state.cardTx.filter(t => t.cardId === x.cid && t.ym === x.ym);
-  let removed = 0;
-  for (let i = 0; i < all.length; i++) {
-    const a = all[i]; if (state.paid[`c:${a.cid}:${a.ym}`] || !state.invoices[`${a.cid}:${a.ym}`]) continue;
-    const la = lines(a);
-    const dup = all.slice(i + 1).find(b => state.invoices[`${b.cid}:${b.ym}`] && (b.cid === a.cid || sameCardTwice(a.cid, b.cid)) && identicalInvoice(a, b, la, lines(b)));
-    if (dup) { removeImportedInvoice(a.cid, a.ym); logDedupe(`${cardName(a.cid)} ${a.ym} = ${cardName(dup.cid)} ${dup.ym} (automático, cópia idêntica)`); removed++; }
-  }
-  return removed;
+function twinCard67(cid, ym) {
+  const sig = k => `${round2(state.invoices[k].total || 0)}|${lines67(...k.split(':')).map(txSig).sort().join(';')}`;
+  const me = `${cid}:${ym}`;
+  return Object.keys(state.invoices).map(k => k.split(':')).find(([c, y]) => c > cid && lines67(cid, ym).length && sameCardTwice(cid, c) && sig(`${c}:${y}`) === sig(me)) || null;
 }
 const cardName = id => (state.cards.find(c => c.id === id) || {}).name || 'cartão';
 // Registro local (só deste aparelho) das faturas repetidas removidas, para o Diagnóstico
@@ -1293,19 +1306,14 @@ function logDedupe(msg) {
 // Fatura importada não paga cujas compras (60% ou mais) também estão numa fatura mais recente do mesmo cartão
 function possibleDupOf(cid, ym) {
   if (!state.invoices[`${cid}:${ym}`] || state.paid[`c:${cid}:${ym}`]) return null;
-  const lines = y => state.cardTx.filter(t => t.cardId === cid && t.ym === y), la = lines(ym);
   return Object.keys(state.invoices).map(k => k.split(':')).filter(([c, y]) => c === cid && y > ym).map(([, y]) => y).sort()
-    .find(y => sameInvoice(la, lines(y))) || null;
+    .find(y => alike67(lines67(cid, ym), lines67(cid, y)) && !kept67(cid, ym, y)) || null;
 }
-function applyInvoiceImport(card, res) {
-  const ym = ymOf(res.due), today = todayStr();
+// opt: link = vínculo por linha ('' = é outra), keep = linhas anteriores a manter
+function applyInvoiceImport(card, res, opt = {}) {
+  const ym = ymOf(res.due), today = todayStr(), k = `${card.id}:${ym}`, was0 = state.invoices[k];
   const kept = new Map(state.cardTx.filter(t => t.cardId === card.id && t.ym === ym && (t.cat64 || (t.category || 'outros') !== 'outros')).map(t => [t.id, t]));
   state.cardTx = state.cardTx.filter(t => !(t.cardId === card.id && t.ym === ym)); // reimportar substitui a fatura
-  const moved = [];
-  for (const k of Object.keys(state.invoices)) { // a mesma fatura já estava em outro mês: substitui
-    const [cid, y] = k.split(':'); if (cid !== card.id || y === ym || state.paid[`c:${k}`]) continue;
-    if (sameInvoice(state.cardTx.filter(t => t.cardId === card.id && t.ym === y), res.lines)) { removeImportedInvoice(card.id, y); moved.push(y); }
-  }
   const occ = {};
   for (const l of res.lines) {
     const base = `${l.date}|${l.amount}|${norm(l.name)}|${l.n}/${l.of}`;
@@ -1313,28 +1321,38 @@ function applyInvoiceImport(card, res) {
     state.cardTx.push({ id: card.id + '-' + ym + '-' + hashStr(base + '#' + occ[base]), cardId: card.id, ym, date: l.date, name: l.name, amount: l.amount, n: l.n, of: l.of, last4: l.last4, category: guessCategory(l.name, -l.amount, l.name), ...(l.amount > 0 ? cmMark(l.name) : {}) });
     const row = state.cardTx[state.cardTx.length - 1], was = kept.get(row.id); // a mesma linha mantém a categoria que tinha
     if (was) { row.category = was.category; if (was.cat64) row.cat64 = was.cat64; else delete row.cat64; }
+    if (opt.link && opt.link[row.id] !== undefined) row.link = opt.link[row.id];
   }
-  const sum = round2(res.lines.reduce((s, l) => s + l.amount, 0));
-  state.invoices[`${card.id}:${ym}`] = { total: res.total ?? sum, due: res.due, paidPrev: res.paidPrev, importedAt: today };
+  const keep = opt.keep || [];
+  state.cardTx.push(...keep);
+  // v67: basis67 diz se o total é o do banco ('bank') ou a soma das linhas ('sum'). Sem o campo = importação antiga
+  let basis = res.basis || (res.total == null ? 'sum' : 'bank'), total = res.total;
+  if (basis === 'sum') {
+    if (keep.length && was0 && was0.basis67 !== 'sum') { total = was0.total; basis = was0.basis67; } // arquivo parcial: fica o total integral anterior
+    else total = round2(lines67(card.id, ym).reduce((s, t) => s + t.amount, 0));
+  }
+  state.invoices[k] = { total, due: res.due, paidPrev: res.paidPrev, importedAt: today,
+    ...(basis ? { basis67: basis } : {}), ...(was0 && was0.keep67 ? { keep67: was0.keep67 } : {}), ...(was0 && was0.in67 ? { in67: was0.in67 } : {}) };
   const newest = Object.keys(state.invoices).filter(k => k.startsWith(card.id + ':')).map(k => k.split(':')[1]).sort().pop();
   if (ym === newest) { // dados do cartão vêm sempre da fatura mais recente
     if (res.dueDay) card.dueDay = res.dueDay;
     if (res.closingDay) card.closingDay = res.closingDay;
     if (res.limit) card.limit = res.limit;
   }
-  // já foi paga? procura o pagamento nos extratos importados
-  const key = `c:${card.id}:${ym}`, tot = invoice(card, ym).total;
-  const pay = state.tx.find(t => t.type === 'fatura' && Math.abs(t.amount + tot) < 0.01 && Math.abs(toDate(t.date) - toDate(res.due)) <= 12 * 864e5);
+  // já foi paga? procura o pagamento nos extratos importados. Só com total do banco (soma parcial não quita)
+  const key = `c:${card.id}:${ym}`, tot = invoice(card, ym).total, final = basis !== 'sum' && tot > 0;
+  const pay = final && state.tx.find(t => t.type === 'fatura' && (!t.matched || t.matched === key) && Math.abs(t.amount + tot) < 0.01 && Math.abs(toDate(t.date) - toDate(res.due)) <= 12 * 864e5);
   let paid = false;
   if (pay && !state.paid[key]) { state.paid[key] = true; pay.matched = key; (state.paidAdj ||= {})[key] = { amt: 0, acc: pay.accountId || null, recon: true }; paid = true; }
   // a própria fatura informa quanto foi pago da anterior
-  const prevKey = `${card.id}:${ymAdd(ym, -1)}`, prev = state.invoices[prevKey];
-  if (prev && res.paidPrev != null && res.paidPrev >= prev.total - 0.01 && !state.paid['c:' + prevKey]) { state.paid['c:' + prevKey] = true; (state.paidAdj ||= {})['c:' + prevKey] = { amt: 0, acc: null, recon: true }; }
+  const prevYm = ymAdd(ym, -1), prevKey = `${card.id}:${prevYm}`, prev = state.invoices[prevKey];
+  const prevTot = prev && prev.basis67 !== 'sum' ? invoice(card, prevYm).total : 0;
+  if (prevTot > 0 && res.paidPrev != null && res.paidPrev >= prevTot - 0.01 && !state.paid['c:' + prevKey]) { state.paid['c:' + prevKey] = true; (state.paidAdj ||= {})['c:' + prevKey] = { amt: 0, acc: null, recon: true }; }
   // e, se a próxima já foi importada antes, ela diz se esta foi paga
   const next = state.invoices[`${card.id}:${ymAdd(ym, 1)}`];
-  if (next && next.paidPrev != null && next.paidPrev >= tot - 0.01 && !state.paid[key]) { state.paid[key] = true; (state.paidAdj ||= {})[key] = { amt: 0, acc: null, recon: true }; paid = true; }
+  if (final && next && next.paidPrev != null && next.paidPrev >= tot - 0.01 && !state.paid[key]) { state.paid[key] = true; (state.paidAdj ||= {})[key] = { amt: 0, acc: null, recon: true }; paid = true; }
   save();
-  return { n: res.lines.length, paid, moved };
+  return { n: res.lines.length, paid };
 }
 // Fatura importada no mês errado: muda o mês de vencimento (compras, pagamento e valor vão junto)
 function moveImportedInvoice(cardId, from, to) {
@@ -1387,7 +1405,7 @@ function cleanupStaleAdj() {
   return stale.length;
 }
 function cleanupState() {
-  try { const a = dedupeImportedInvoices(), b = cleanupStaleAdj(); if (a || b) save(); } catch (e) { console.warn(e); }
+  try { if (cleanupStaleAdj()) save(); } catch (e) { console.warn(e); }
 }
 function sheetCardTx(id) {
   const t = state.cardTx.find(x => x.id === id); if (!t) return;
@@ -1508,5 +1526,5 @@ async function readSheetInvoice(file, bankHint) {
   // algumas planilhas trazem compras como valores negativos: deixa compras positivas
   const pos = lines.filter(l => l.amount > 0).reduce((s, l) => s + l.amount, 0), neg = -lines.filter(l => l.amount < 0).reduce((s, l) => s + l.amount, 0);
   if (neg > pos) lines.forEach(l => l.amount = -l.amount);
-  return { kind: 'card', source: 'sheet', bank, due, total: total ?? round2(lines.reduce((s, l) => s + l.amount, 0)), limit: null, closingDay: null, dueDay: due ? +due.slice(8, 10) : null, consumos: null, paidPrev: null, lines };
+  return { kind: 'card', source: 'sheet', bank, due, total: total ?? round2(lines.reduce((s, l) => s + l.amount, 0)), basis: total == null ? 'sum' : 'bank', limit: null, closingDay: null, dueDay: due ? +due.slice(8, 10) : null, consumos: null, paidPrev: null, lines };
 }

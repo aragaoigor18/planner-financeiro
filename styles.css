@@ -686,3 +686,8 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .f66-tbl td { white-space: nowrap; }
 .f66-back { position: fixed; z-index: 60; left: var(--sp-4); bottom: calc(var(--tab-h) + var(--safe-b) + 22px); flex: none; width: auto; min-height: var(--touch); }
 body:has(#sheet-root .overlay) .f66-back { bottom: auto; top: calc(env(safe-area-inset-top) + var(--sp-1)); left: 50%; transform: translateX(-50%); white-space: nowrap; }
+
+/* v67: escolhas de "Comparar compras" (texto quebra, alvo de toque mantido) */
+.c67-opt { height: auto; min-height: 44px; white-space: normal; text-align: left; }
+.c67-opt b, .c67-opt .small { display: block; }
+.c67-opt .small { font-weight: 400; }

@@ -66,10 +66,20 @@ function ltPlan(p) {
     const lines = p.res.lines.map((l, i) => ({ i, t: l, id: ltCardId(c ? c.id : p.newId, ym, l, occ) }));
     const have = new Set(old.map(t => t.id)), ids = new Set(lines.map(l => l.id));
     for (const l of lines) l.cands = !c || have.has(l.id) || l.t.amount <= 0 ? [] : ltCardCands(c, ym, l.t);
-    ltSuggest(lines, 3);
+    for (const l of lines) l.def = l.cands.length ? '' : null; // v67: na fatura nada vem marcado
     const inv = c && state.invoices[`${c.id}:${ym}`];
     const same = !!inv && lines.length === old.length && lines.every(l => have.has(l.id)) && (p.res.total == null || Math.abs(inv.total - p.res.total) < 0.005);
-    return { card: c, ym, lines, have, missing: old.filter(t => !ids.has(t.id)), same };
+    // v67: outras competências parecidas com este arquivo; cada uma pede uma decisão
+    const mineL = lines.map(l => l.t);
+    const dups = !c || same ? [] : Object.keys(state.invoices).filter(k => k.startsWith(c.id + ':')).map(k => k.split(':')[1]).filter(y => y !== ym).sort()
+      .map(y => {
+        const theirs = lines67(c.id, y), pool = {};
+        for (const l of mineL) pool[txSig(l)] = (pool[txSig(l)] || 0) + 1;
+        const only = theirs.filter(t => !(pool[txSig(t)]-- > 0));
+        return alike67(theirs, mineL) ? { ym: y, only, common: theirs.length - only.length, lock: lock67(c.id, y) } : null;
+      }).filter(Boolean);
+    const paidDest = !!inv && !same && !!state.paid[`c:${c.id}:${ym}`];
+    return { card: c, ym, lines, have, missing: old.filter(t => !ids.has(t.id)), same, dups, paidDest };
   }
   const acc = state.accounts.find(a => a.id === p.accId) || { id: p.newId };
   const all = ltBankLines(acc.id, p.res), seen = new Set(), mineTx = state.tx.filter(t => t.accountId === acc.id);
@@ -107,10 +117,10 @@ function ltRun(p, plan, ch) {
     for (const t of state.cardTx) if (t.cardId === c.id && t.ym === plan.ym && t.link !== undefined) link[t.id] = t.link;
     for (const l of plan.lines) if (l.cands.length) { const v = ch['l' + l.i] ?? l.def; if (v) link[l.id] = v.startsWith('link|') ? v.slice(5) : ''; }
     const keep = ch.miss === 'keep' ? state.cardTx.filter(t => plan.missing.some(m => m.id === t.id)) : [];
-    const r = applyInvoiceImport(c, res);
-    state.cardTx.push(...keep);
-    if (keep.length && res.source === 'sheet') state.invoices[`${c.id}:${plan.ym}`].total = round2(state.cardTx.filter(t => t.cardId === c.id && t.ym === plan.ym).reduce((s, t) => s + t.amount, 0));
-    for (const t of state.cardTx) if (t.cardId === c.id && link[t.id] !== undefined) t.link = link[t.id];
+    const dups = plan.dups || [];
+    for (const d of dups) if (ch['c' + d.ym] === 'replace' && !d.lock) dropImport67(c.id, d.ym);
+    const r = applyInvoiceImport(c, res, { link, keep });
+    for (const d of dups) if (ch['c' + d.ym] === 'keep') keep67(c.id, plan.ym, d.ym);
     return { card: c, r };
   }
   let acc = state.accounts.find(a => a.id === p.accId);
@@ -135,22 +145,23 @@ function ltRun(p, plan, ch) {
   return { acc, r, added, after, sameDay };
 }
 // Saldo, fatura e limite pelos motores do próprio app
-function ltMeasure(ym, cardId) {
+function ltMeasure(ym, cardId, also = []) {
   return {
     ...Object.fromEntries(state.accounts.map(a => ['a' + a.id, { label: 'Saldo ' + a.name, v: a.noBase ? null : accBal(a) }])),
     ...Object.fromEntries(state.cards.flatMap(c => [
-      ...(c.id === cardId ? [['f' + c.id, { label: `Fatura de ${monthYear(ym)}`, v: invoice(c, ym).total }]] : []),
+      ...(c.id === cardId ? [ym, ...also].map(y => ['f' + c.id + y, { label: `Fatura de ${monthYear(y)}`, v: invoice(c, y).total }]) : []),
       ...(c.limit ? [['l' + c.id, { label: 'Limite disponível ' + c.name, v: round2(c.limit - cardUsed(c)) }]] : []),
     ])),
   };
 }
 function ltSim(p, plan, ch) {
   const real = state, stamp = ltStamp(), cardId = p.type === 'card' ? p.cardId || p.newId : null;
-  const before = ltMeasure(plan.ym, cardId);
+  const also = (plan.dups || []).map(d => d.ym), before = ltMeasure(plan.ym, cardId, also);
   holdSave = true; state = JSON.parse(JSON.stringify(real));
   try {
     const out = ltRun(p, plan, ch);
-    return { out, before, after: ltMeasure(plan.ym, cardId), changed: ltStamp() !== stamp };
+    const card = cardId && state.cards.find(c => c.id === cardId);
+    return { out, before, after: ltMeasure(plan.ym, cardId, also), added: card ? invoice(card, plan.ym).added : [], changed: ltStamp() !== stamp };
   } finally { state = real; holdSave = false; }
 }
 
@@ -178,7 +189,7 @@ function ltPaint() {
   ltTarget(p);
   const plan = ltPlan(p);
   // contexto mudou (outro cartão, dado novo da nuvem): as respostas anteriores não valem mais
-  const sig = JSON.stringify([p.cardId, plan.ym, plan.lines.map(l => [l.id, l.seen, l.def, l.cands.map(c => c.key)]), (plan.missing || []).map(t => t.id)]);
+  const sig = JSON.stringify([hashStr(ltStamp()), p.cardId, plan.ym, plan.lines.map(l => [l.id, l.seen, l.def, l.cands.map(c => c.key)]), (plan.missing || []).map(t => t.id)]);
   if (lt.sig && sig !== lt.sig) for (const k in ch) delete ch[k];
   lt.sig = sig;
   const sim = ltSim(p, plan, ch), out = sim.out;
@@ -197,6 +208,16 @@ function ltPaint() {
   const radio = (name, v, on, label) => `<label class="field check"><input type="radio" name="${name}" value="${v}" ${on ? 'checked' : ''}><span>${label}</span></label>`;
   let extra = '';
   if (plan.missing && plan.missing.length && !plan.same) extra += `<p class="sheet-hint">${plan.missing.length} compra(s) da importação anterior não estão neste arquivo (arquivo parcial?):<br>${plan.missing.slice(0, 5).map(t => `${ltName(t)} · ${money(t.amount)}`).join('<br>')}</p>${radio('miss', 'keep', ch.miss === 'keep', 'Manter essas compras')}${radio('miss', 'drop', ch.miss === 'drop', 'Substituir pela nova')}`;
+  const yn = y => monthYear(y);
+  for (const d of plan.dups || []) {
+    const v = ch['c' + d.ym];
+    extra += `<p class="sheet-hint"><b>Esta fatura de ${yn(plan.ym)} também parece com a de ${yn(d.ym)}.</b> ${d.common} compra(s) em comum, ${d.only.length} só na de ${yn(d.ym)}.</p>`
+      + radio('c' + d.ym, 'keep', v === 'keep', 'São faturas diferentes. Manter as duas')
+      + (d.lock ? `<p class="note">Não dá para substituir a de ${yn(d.ym)}: ela ${d.lock}.</p>` : radio('c' + d.ym, 'replace', v === 'replace', `É a mesma fatura. Substituir a de ${yn(d.ym)}`))
+      + (v === 'replace' && !d.lock && d.only.length ? `<p class="note">Somem: ${d.only.slice(0, 8).map(t => `${ltName(t)} · ${money(t.amount)}`).join('; ')}${d.only.length > 8 ? ` e mais ${d.only.length - 8}` : ''}</p><label class="field check"><input type="checkbox" name="x${d.ym}" value="1" ${ch['x' + d.ym] ? 'checked' : ''}><span>Este arquivo é a fatura inteira: pode apagar essas compras</span></label>` : '');
+  }
+  if (plan.paidDest) extra += `<p class="sheet-hint"><b>A fatura de ${yn(plan.ym)} está paga</b> e este arquivo é diferente do importado. Desmarque o pagamento antes de trocar.</p>`;
+  if (sim.added.length && !plan.same) extra += `<p class="note">${sim.added.length} compra(s) lançada(s) à mão somam além do total do arquivo. Depois de importar, use "Comparar compras" na fatura.</p>`;
   if (out.after && out.after.length) extra += `<p class="sheet-hint">O arquivo não traz saldo final. ${out.after.length} movimento(s) posterior(es) ao saldo informado:</p>${radio('bal', '1', ch.bal !== '0', 'Aplicar no saldo')}${radio('bal', '0', ch.bal === '0', 'Só mostrar no extrato')}`;
   if (out.sameDay && out.sameDay.length) extra += `<p class="sheet-hint">${out.sameDay.length} movimento(s) no mesmo dia do saldo informado já estavam nele?</p>${radio('day', '1', ch.day === '1', 'Sim, já estavam')}${radio('day', '0', ch.day === '0', 'Não, aplicar')}`;
   const acc = p.type !== 'card' && state.accounts.find(a => a.id === p.accId);
@@ -207,7 +228,9 @@ function ltPaint() {
     return `<div class="kv"><span class="grow">${esc(ibText(x.label))}</span><b>${was === x.v ? val(x.v) + ' (não muda)' : `${val(was)} → ${val(x.v)}`}</b></div>`;
   }).join('');
   const picks = ask.map(l => ch['l' + l.i] ?? l.def).filter(v => v && v !== 'new'), twice = !plan.same && new Set(picks).size < picks.length; // um destino por linha
-  const pending = twice || ask.some(l => !(ch['l' + l.i] ?? l.def)) || (plan.missing && plan.missing.length && !plan.same && !ch.miss) || (out.sameDay && out.sameDay.length && !ch.day);
+  const dups = plan.dups || [], swaps = dups.filter(d => ch['c' + d.ym] === 'replace');
+  const open67 = plan.paidDest || swaps.length > 1 || dups.some(d => !ch['c' + d.ym]) || swaps.some(d => d.lock || (d.only.length && !ch['x' + d.ym]));
+  const pending = open67 || twice || ask.some(l => !(ch['l' + l.i] ?? l.def)) || (plan.missing && plan.missing.length && !plan.same && !ch.miss) || (out.sameDay && out.sameDay.length && !ch.day);
   const nothing = !sim.changed;
   const count = p.type === 'card' ? plan.lines.length - news.length : plan.lines.filter(l => l.seen).length;
   box.innerHTML = nothing ? `<p class="sheet-hint">Nada novo: este arquivo já foi importado. Nada será alterado.</p>` : `<form id="lt-form" autocomplete="off">
@@ -217,7 +240,7 @@ function ltPaint() {
     ${extra}
     <p class="strong">Depois de importar</p>${impact}
     <button type="button" class="btn primary block" data-action="confirm-import" ${pending ? 'disabled' : ''}>Importar</button>
-    ${pending ? `<p class="note">${twice ? 'Duas linhas apontam para o mesmo lançamento: escolha outra opção em uma delas.' : 'Responda as perguntas acima para importar.'}</p>` : ''}
+    ${pending ? `<p class="note">${plan.paidDest ? 'A fatura de destino está paga.' : swaps.length > 1 ? 'Só dá para substituir uma fatura por vez.' : twice ? 'Duas linhas apontam para o mesmo lançamento: escolha outra opção em uma delas.' : 'Responda as perguntas acima para importar.'}</p>` : ''}
   </form>`;
 }
 function ltConfirm() {
@@ -259,4 +282,75 @@ document.addEventListener('click', e => {
   if (!e.target.closest('[data-action="lt-undo"]')) return;
   const err = ltUndo(); if (err) return toast(err);
   render(); closeSheet(); toast('Importação desfeita');
+});
+
+// ================= v67: comparar compras da fatura =================
+// Uma linha do banco só é a sua compra quando você disser. link '' = é outra; in67[ref] true = já está no total.
+function cmp67(c, ym) {
+  const none = { pairs: [], cover: [], n: 0 }, inv = invoice(c, ym);
+  if (inv.paid) return none;
+  const free = inv.items.filter(x => !x.imp && !x.cov);
+  const near67 = x => free.filter(m => m.p.of === x.p.of && Math.abs(m.p.amount - x.p.amount) < 0.05 && ltDays(m.e.date, x.e.date) <= 7);
+  const pairs = inv.items.filter(x => x.imp && !x.proj && !x.e.man && x.p.amount > 0 && x.e.link !== '')
+    .map(x => ({ x, cands: near67(x), lost: !!x.e.link })).filter(o => o.cands.length || o.lost);
+  const busy = new Set(pairs.flatMap(o => o.cands.map(m => m.e.id)));
+  const imp = state.invoices[`${c.id}:${ym}`];
+  // "já está no total?" só faz sentido com total do banco e compra feita até a importação
+  const cover = inv.kind === 'bank' || inv.kind === 'legacy'
+    ? free.filter(x => !busy.has(x.e.id) && (imp.in67 || {})[ref67(x)] === undefined && x.e.date <= (imp.importedAt || todayStr())) : [];
+  return { pairs, cover, n: pairs.length + cover.length };
+}
+const cmpBtn67 = (c, ym) => { const n = cmp67(c, ym).n; return n ? `<button class="btn outline block mt-2" data-action="cmp67" data-id="${esc(c.id)}" data-ym="${ym}">Comparar compras (${n})</button>` : ''; };
+function do67(c, ym, k) { // uma escolha, no estado corrente
+  const [op, a, b] = k.split('~'), t = state.cardTx.find(x => x.id === a), inv = state.invoices[`${c.id}:${ym}`];
+  if (op === 'link' && t) t.link = b;
+  else if (op === 'no' && t) t.link = '';
+  else if (inv && (op === 'in' || op === 'out')) inv.in67 = { ...inv.in67, [a]: op === 'in' };
+}
+function try67(c, ym, k) { // antes/depois numa cópia, sem gravar
+  const real = state, read = () => { const i = invoice(c, ym); return { total: i.total, gap: i.semDet, free: c.limit ? round2(c.limit - cardUsed(c)) : null }; };
+  const before = read();
+  holdSave = true; state = JSON.parse(JSON.stringify(real));
+  try { do67(c, ym, k); return { before, after: read() }; }
+  finally { state = real; holdSave = false; }
+}
+const c67 = { cid: null, ym: null, stamp: null };
+function sheetCmp67(cid, ym) {
+  const c = state.cards.find(x => x.id === cid); if (!c) return;
+  const q = cmp67(c, ym), inv = invoice(c, ym);
+  Object.assign(c67, { cid, ym, stamp: ltStamp() });
+  const who = x => `${esc(state.hidden ? 'Compra' : x.e.name)} · ${shortDate(x.e.date)} · ${money(x.p.amount)}${x.p.of > 1 ? ` · ${x.p.n}/${x.p.of}` : ''}`;
+  const arrow67 = (a, b) => a === b ? `${money(a)} (não muda)` : `${money(a)} → ${money(b)}`;
+  const btn = (k, label) => {
+    const s = try67(c, ym, k);
+    return `<button type="button" class="btn outline block mt-2 c67-opt" data-action="c67" data-k="${esc(k)}"><span><b>${label}</b><span class="small">Fatura ${arrow67(s.before.total, s.after.total)}${c.limit ? ` · disponível ${arrow67(s.before.free, s.after.free)}` : ''}</span></span></button>`;
+  };
+  const pairs = q.pairs.map(o => card(`<div class="card-title">É a mesma compra?</div><p class="small">No banco: ${who(o.x)}</p>${o.lost ? '<p class="note">O vínculo anterior não confere mais.</p>' : ''}
+    ${o.cands.map(m => btn(`link~${o.x.imp}~${m.e.id}`, `Vincular a: ${who(m)}`)).join('')}${btn(`no~${o.x.imp}`, 'É outra compra')}`)).join('');
+  const cover = q.cover.map(x => card(`<div class="card-title">Já está no total do banco?</div><p class="small">Você lançou: ${who(x)}</p>
+    ${btn(`in~${ref67(x)}`, 'Já está no total do banco')}${btn(`out~${ref67(x)}`, 'É uma compra a mais')}`)).join('');
+  openSheet(`${sheetHead('Comparar compras')}
+    <p class="sheet-hint"><b>${esc(c ? tlSafe(c.name, 'Cartão') : 'Cartão')}</b> · ${monthYear(ym)} · fatura ${money(inv.total)}. Nada muda até você escolher.</p>
+    ${pairs}${cover}${q.n ? '' : '<p class="sheet-hint">Nada para comparar nesta fatura.</p>'}
+    ${lt.undo && lt.undo.c67 ? '<button type="button" class="btn ghost block mt-2" data-action="c67-undo">Desfazer a última escolha</button>' : ''}
+    <button type="button" class="btn primary block mt-2" data-action="close-sheet">${q.n ? 'Revisar depois' : 'Pronto'}</button>`);
+}
+function choose67(k) {
+  const c = state.cards.find(x => x.id === c67.cid); if (!c) return;
+  if (ltStamp() !== c67.stamp) { toast('Os dados mudaram: confira de novo'); return sheetCmp67(c67.cid, c67.ym); }
+  if (k.startsWith('in~') && try67(c, c67.ym, k).after.gap < -0.005 && !confirm('Isso passa do total do banco e vai aparecer um ajuste de conciliação. Confirmar?')) return;
+  const before = ltSnap();
+  do67(c, c67.ym, k);
+  try { save(); } catch (e) { Object.assign(state, JSON.parse(before)); console.error(e); return toast('Sem espaço para gravar. Nada foi alterado.'); }
+  lt.undo = { before, stamp: ltStamp(), c67: true };
+  render(); sheetCmp67(c67.cid, c67.ym);
+}
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-action="cmp67"], [data-action="c67"], [data-action="c67-undo"], [data-action="keep67"]');
+  if (!el) return;
+  const ds = el.dataset;
+  if (ds.action === 'cmp67') sheetCmp67(ds.id, ds.ym);
+  else if (ds.action === 'c67') { el.disabled = true; choose67(ds.k); }
+  else if (ds.action === 'keep67') { keep67(ds.id, ds.ym, ds.dup); save(); render(); toast('As duas faturas ficam'); }
+  else { const err = ltUndo(); if (err) return toast(err); render(); sheetCmp67(c67.cid, c67.ym); }
 });

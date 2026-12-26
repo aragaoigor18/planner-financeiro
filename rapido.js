@@ -85,7 +85,7 @@ function qrPlan(v) {
     const total = v.n > 1 ? `${v.n}x de ${money(parts[parts.length - 1].amount)} · 1ª em ${monthYear(parts[0].ym)}, última em ${monthYear(parts[parts.length - 1].ym)}.` : `Fatura de ${monthYear(parts[0].ym)}.`;
     const m0 = fmActive(card_.id, parts[0].ym);
     note = total + ' O saldo não muda. ' + (m0 && (v.date < dayOfTs(m0.at) || (ask && v.det)) ? 'Já está na fatura conferida: só detalha, não soma.'
-      : !m0 && (state.invoices || {})[`${card_.id}:${parts[0].ym}`] ? 'A fatura importada mantém o total do banco: a compra só aparece no detalhe.' : ask && v.det === undefined ? '' : 'Entra na fatura uma vez.');
+      : !m0 && ['bank', 'legacy'].includes(invoice(card_, parts[0].ym).kind) ? 'Soma à fatura. Se já estava no total do banco, marque em "Comparar compras".' : ask && v.det === undefined ? '' : 'Entra na fatura uma vez.');
   }
   const anchor = v.credit ? false : inAnchor(v.dest || null, v.date);
   if (!v.credit) {

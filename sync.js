@@ -182,7 +182,6 @@ function mergeStates(local, remote) {
 function applyRemoteState(next) {
   sy.applying = true;
   try { state = next; localStorage.setItem(STORE, JSON.stringify(state)); } finally { sy.applying = false; }
-  if (typeof dedupeImportedInvoices === 'function' && dedupeImportedInvoices()) save();
   if (typeof settlePaidAdj === 'function') settlePaidAdj();
   if (!ui.gate && !lk.locked && !document.querySelector('#sheet-root .sheet')) render(); else ui.renderPending = true;
 }
