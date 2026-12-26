@@ -465,7 +465,7 @@ function sheetLim(cardId) {
   const c = state.cards.find(x => x.id === cardId); if (!c) return;
   const rev = limScan(c).review, line = (ym, v) => `<div class="kv"><span class="grow"><b>${monthYear(ym)}</b></span><b>${money(v)}</b></div>`;
   const data = ym => `data-id="${c.id}" data-ym="${ym}"`;
-  openSheet(`${sheetHead('Faturas antigas')}<p class="sheet-hint"><b>${esc(c.name)}</b>. O app não sabe se estas faturas foram pagas. Nada aqui mexe no saldo das contas.</p>
+  openSheet(`${sheetHead('Faturas antigas')}<p class="sheet-hint"><b>${esc(ibText(c.name))}</b>. O app não sabe se estas faturas foram pagas. Nada aqui mexe no saldo das contas.</p>
     ${rev.map(x => card(`${line(x.ym, x.total)}<div class="btns"><button type="button" class="btn outline" data-action="lim-due" ${data(x.ym)}>Ainda devo</button><button type="button" class="btn primary" data-action="lim-paid" ${data(x.ym)}>Já paguei</button></div>`)).join('')}
     ${limHeld(c.id).filter(ym => !state.paid[`c:${c.id}:${ym}`]).map(ym => card(`${line(ym, invoice(c, ym).detail)}<p class="note mt-0">Confirmada como em aberto: conta no limite.</p><button type="button" class="btn outline block mt-2" data-action="lim-undo" ${data(ym)}>Desfazer</button>`)).join('')}
     ${!rev.length && !limHeld(c.id).length ? '<p class="note">Nada a conferir.</p>' : ''}`);
@@ -529,7 +529,7 @@ function sheetLrWhy(cardId) {
   const s = lrNow(c), d = s.calc == null ? null : s.calc - r.lr57.bankC;
   const sem = [...new Set(Object.entries(state.paidAdj || {}).filter(([k, x]) => k.startsWith('fm:') && x && x.fm && x.fm.card === c.id).map(([, x]) => x.fm.ym))]
     .sort().map(ym => invoice(c, ym)).filter(i => !i.paid && i.semDet > 0);
-  openSheet(`${sheetHead('Entender diferença')}<p class="sheet-hint"><b>${esc(c.name)}</b></p>
+  openSheet(`${sheetHead('Entender diferença')}<p class="sheet-hint"><b>${esc(ibText(c.name))}</b></p>
     ${card(`${lrLine('Planner', s.calc == null ? '—' : lrMoney(s.calc))}${lrLine('Banco', lrMoney(r.lr57.bankC))}${lrLine('Diferença', d == null ? '—' : lrSigned(d))}<p class="note">${d == null ? '' : lrPhrase(d)}</p>`)}
     <p class="sheet-hint">O que pode explicar essa diferença?</p>
     ${card(LR_WHY.map(([t, x]) => `<p class="note"><b>${t}.</b> ${x}</p>`).join('')
@@ -578,7 +578,7 @@ function lrUndo(key) { // só a última, uma vez: volta a valer a anterior
 }
 function sheetLrHist(cardId) {
   const c = state.cards.find(x => x.id === cardId); if (!c) return;
-  openSheet(`${sheetHead('Histórico de referências')}<p class="sheet-hint">${esc(c.name)}</p>
+  openSheet(`${sheetHead('Histórico de referências')}<p class="sheet-hint">${esc(ibText(c.name))}</p>
     ${lrList(c.id).map(({ key, at, lr57: r }, i) => card(`<div class="kv"><span class="grow">${lrStamp(at)}</span>${r.undoAt ? '<span class="badge">desfeita</span>' : ''}</div>
       ${lrLine('Banco', lrMoney(r.bankC))}${lrLine('Planner', lrMoney(r.plannerC))}${r.plannerC === r.bankC ? '<p class="note">✓ Valores coincidiam</p>' : lrLine('Diferença', lrSigned(r.plannerC - r.bankC))}
       ${i === 0 && !r.undoAt ? `<button type="button" class="btn outline block mt-2" data-action="lr-undo" data-id="${key}" data-card="${c.id}">Desfazer última referência</button>` : ''}`)).join('') || '<p class="note">Nenhuma referência.</p>'}`);
@@ -695,7 +695,7 @@ function sheetPc(src, id) {
   for (let ym = lo; ym <= hi; ym = ymAdd(ym, 1)) o += `<option value="${ym}" ${ym === first ? 'selected' : ''}>${monthYear(ym)}</option>`;
   openSheet(`${sheetHead('Corrigir parcelas')}
     <form data-form="pc" id="pc-form">
-      <p class="sheet-hint"><b>${esc(base.name)}</b> · ${esc(c.name)} · ${base.installments || 1}x · total ${money(base.amount)} · compra em ${shortDate(base.date)} (a data não muda).</p>
+      <p class="sheet-hint"><b>${esc(ibText(base.name))}</b> · ${esc(ibText(c.name))} · ${base.installments || 1}x · total ${money(base.amount)} · compra em ${shortDate(base.date)} (a data não muda).</p>
       ${field('Primeira fatura', `<select name="first">${o}</select>`)}
       ${field('Parcelas já pagas', `<input name="paidN" inputmode="numeric" pattern="[0-9]*" value="${paidN}">`)}
       <div id="pc-prev"></div>
@@ -739,7 +739,7 @@ function pcUndo(key) {
 }
 function sheetPcHist(cardId) {
   const c = state.cards.find(x => x.id === cardId); if (!c) return;
-  openSheet(`${sheetHead('Correções de parcelas')}<p class="sheet-hint">${esc(c.name)}</p>${pcHistory(pcList(cardId))}`);
+  openSheet(`${sheetHead('Correções de parcelas')}<p class="sheet-hint">${esc(ibText(c.name))}</p>${pcHistory(pcList(cardId))}`);
 }
 for (const ev of ['input', 'change']) document.addEventListener(ev, e => {
   const f = e.target.closest && e.target.closest('form'); if (!f) return;
@@ -799,7 +799,7 @@ function sheetFat(cardId, ym) {
   const hist = fmList(cardId, ym);
   openSheet(`${sheetHead('Conferir fatura')}
     <form data-form="fat" id="fat-form"><input type="hidden" name="card" value="${c.id}"><input type="hidden" name="ym" value="${ym}"><input type="hidden" name="seen" value="${inv.total}">
-      <p class="sheet-hint"><b>${esc(c.name)}</b> · ${monthYear(ym)}. Digite o total desta fatura que o app do banco mostra agora.</p>
+      <p class="sheet-hint"><b>${esc(ibText(c.name))}</b> · ${monthYear(ym)}. Digite o total desta fatura que o app do banco mostra agora.</p>
       ${field('Total no banco', '<input name="total" inputmode="decimal" placeholder="0,00" required>', 'money')}
       <div id="fat-prev"></div>
       <div class="btns"><button type="button" class="btn outline" data-action="close-sheet">Cancelar</button><button class="btn primary">Confirmar</button></div>

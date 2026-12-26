@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.1.62 · conferência diária e semanal';
+const APP_VERSION = '1.1.63 · confiabilidade por instituição';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================

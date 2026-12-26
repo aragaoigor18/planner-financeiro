@@ -831,7 +831,7 @@ const ibKey = (source, ext) => `ib58:${source}:${encodeURIComponent(ext)}`;
 const ibEntryId = p => `ib-${p.source}-${encodeURIComponent(p.ext)}`; // identidade fixa: aplica uma vez, mesmo em dois aparelhos
 const ibRec = key => (state.paidAdj || {})[key];
 const ibProp = key => { const x = ibRec(key); return x && (x.ib58 || x.q59); }; // proposta local (v58) ou da fila (v59)
-const ibText = s => state.hidden ? String(s).replace(/R\$\s*-?\s*\d[\d.]*(,\d{1,2})?|\d[\d.]*,\d{2}/g, '••••') : String(s); // valor escrito dentro do nome
+const ibText = s => state.hidden ? String(s).replace(/(R\$\s*-?\s*)?\d+([.,]\d+)*/g, '••••') : String(s); // olho fechado: qualquer número dentro do nome
 function ibPropose({ source, ext, name, cents, date, via } = {}) {
   name = String(name || '').trim(); ext = String(ext || '').trim();
   if (!['local', 'whatsapp'].includes(source) || !ext || !name || !['pix', 'debito', 'credito'].includes(via) || !Number.isSafeInteger(cents) || cents <= 0) return false;
@@ -917,19 +917,20 @@ function ibItems() {
   const wd = workDups().length;
   if (wd) add('warn', `${wd} entrada${wd > 1 ? 's' : ''} de trabalho repetida${wd > 1 ? 's' : ''}?`, 'Possível duplicidade · aguardando decisão', 'wk-dups');
   state.cards.forEach((c, i) => {
-    const go = ym => `data-i="${i}" data-ym="${ym}"`;
+    const go = ym => `data-i="${i}" data-ym="${ym}"`, from = rows.length;
     for (const k of Object.keys(state.invoices || {})) if (k.startsWith(c.id + ':')) {
       const ym = k.slice(c.id.length + 1);
-      if (possibleDupOf(c.id, ym)) add('warn', `${esc(c.name)} · fatura de ${monthYear(ym)}`, 'Possível fatura repetida', 'ib-card', go(ym));
+      if (possibleDupOf(c.id, ym)) add('warn', `${esc(ibText(c.name))} · fatura de ${monthYear(ym)}`, 'Possível fatura repetida', 'ib-card', go(ym));
     }
     const r = lrRef(c.id), s = r && lrNow(c);
-    if (r && s.calc != null && s.calc !== r.lr57.bankC) add('card', `${esc(c.name)} · limite diferente do banco`, lrStale(r, s) ? 'Referência antiga · conferir no banco' : 'Entender a diferença', 'lr-why', `data-id="${c.id}"`, state.hidden ? 0 : Math.abs(s.calc - r.lr57.bankC) / 100);
+    if (r && s.calc != null && s.calc !== r.lr57.bankC) add('card', `${esc(ibText(c.name))} · limite diferente do banco`, lrStale(r, s) ? 'Referência antiga · conferir no banco' : 'Entender a diferença', 'lr-why', `data-id="${c.id}"`, state.hidden ? 0 : Math.abs(s.calc - r.lr57.bankC) / 100);
     const rev = limScan(c).review;
-    if (rev.length) add('card', `${esc(c.name)} · ${rev.length} fatura${rev.length > 1 ? 's' : ''} antiga${rev.length > 1 ? 's' : ''} a conferir`, 'Paga ou ainda em aberto?', 'lim', `data-id="${c.id}"`);
+    if (rev.length) add('card', `${esc(ibText(c.name))} · ${rev.length} fatura${rev.length > 1 ? 's' : ''} antiga${rev.length > 1 ? 's' : ''} a conferir`, 'Paga ou ainda em aberto?', 'lim', `data-id="${c.id}"`);
     for (const ym of new Set(Object.entries(state.paidAdj || {}).filter(([k, x]) => k.startsWith('fm:') && x && x.fm && x.fm.card === c.id).map(([, x]) => x.fm.ym))) {
       const inv = invoice(c, ym);
-      if (inv.mk && !inv.paid && Math.abs(inv.semDet) >= 0.01) add('card', `${esc(c.name)} · fatura de ${monthYear(ym)}`, semDetLabel(inv.semDet) + ' · conferir compras', 'ib-card', go(ym), Math.abs(inv.semDet));
+      if (inv.mk && !inv.paid && Math.abs(inv.semDet) >= 0.01) add('card', `${esc(ibText(c.name))} · fatura de ${monthYear(ym)}`, semDetLabel(inv.semDet) + ' · conferir compras', 'ib-card', go(ym), Math.abs(inv.semDet));
     }
+    for (const r of rows.slice(from)) r.card = c.id; // v63: a Conferência liga a linha ao cartão
   });
   return rows;
 }
@@ -941,7 +942,7 @@ function ibHomeHtml() {
 const ibRow = (attrs, icon, title, sub, value) => `<button class="item" ${attrs}><div class="ic">${ic(icon)}</div><div class="grow"><div class="t">${title}</div><div class="s">${sub}</div></div>${value == null ? '' : `<div class="v">${money(value)}</div>`}</button>`;
 function viewInbox() {
   const rows = ibItems();
-  return `${pageTitle('Caixa de entrada', 'home')}<div class="wrap">${card(linkRow('check', 'Conferência do dia', '', 'cf-open'))}${card(rows.length ? rows.map(r => ibRow(`data-action="${r.action}" ${r.data}`, r.icon, r.action === 'ib-prop' || r.action === 'rc-open' ? esc(r.title) : r.title, r.sub, r.value)).join('') : '<div class="empty">Tudo em dia. Nada esperando decisão.</div>', 'ib-list')}${card(linkRow('clip', 'Fila WhatsApp', fqKeys().length ? '' : 'Configurar', 'fq-open'))}</div>`;
+  return `${pageTitle('Caixa de entrada', 'home')}<div class="wrap">${card(linkRow('check', 'Conferência por instituição', '', 'cf-open'))}${card(rows.length ? rows.map(r => ibRow(`data-action="${r.action}" ${r.data}`, r.icon, r.action === 'ib-prop' || r.action === 'rc-open' ? esc(r.title) : r.title, r.sub, r.value)).join('') : '<div class="empty">Tudo em dia. Nada esperando decisão.</div>', 'ib-list')}${card(linkRow('clip', 'Fila WhatsApp', fqKeys().length ? '' : 'Configurar', 'fq-open'))}</div>`;
 }
 function sheetUncat() {
   const list = ibUncat().sort((a, b) => b.x.date.localeCompare(a.x.date));
