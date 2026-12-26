@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.1.60 · lançamento rápido';
+const APP_VERSION = '1.1.61 · recuperar esquecidos';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -151,7 +151,9 @@ function trackTombs(prev, cur) {
   for (const k in tomb) if (Math.abs(tomb[k]) < old) delete tomb[k];
 }
 let replacingState = false;
+let holdSave = false; // v61: prévia da importação roda numa cópia e não grava
 function save() {
+  if (holdSave) return;
   if (!replacingState) { try { trackTombs(JSON.parse(localStorage.getItem(STORE)), state); } catch (e) { console.warn(e); } }
   localStorage.setItem(STORE, JSON.stringify(state));
 }
@@ -186,15 +188,17 @@ function invoice(c, ym) {
   for (const e of state.entries) {
     if (e.cardId !== c.id) continue;
     const n = e.installments || 1, close = t => Math.abs(toDate(t.date) - toDate(e.date)) <= 3 * 864e5;
+    const li = impd.find(x => !x.proj && !taken.has(x) && x.e.link === e.id); // v61: vínculo escolhido na importação
+    if (li) { taken.add(li); li.e.man = e; const j = pool.indexOf(li.e); if (j >= 0) pool.splice(j, 1); continue; }
     if (e.first) { // parcelas corrigidas: a compra substitui a linha importada/prevista, qualquer que seja a numeração do banco
       const i = impd.findIndex(x => !taken.has(x) && pcSame(x, e));
       if (i >= 0) { const [x] = impd.splice(i, 1), j = pool.indexOf(x.e); if (j >= 0) pool.splice(j, 1); }
     } else if (pool.length && n === 1) { // já veio na fatura importada?
-      const i = pool.findIndex(t => Math.abs(t.amount - e.amount) < 0.01 && close(t));
+      const i = pool.findIndex(t => t.link === undefined && Math.abs(t.amount - e.amount) < 0.01 && close(t));
       if (i >= 0) { pool[i].man = e; pool.splice(i, 1); continue; } // man: a conferência da fatura usa a compra lançada
     }
     if (!e.first && n > 1 && installmentsOf(e, c).some(p => p.ym === ym)) { // parcelada lançada inteira × parcela importada ou prevista
-      const x = impd.find(x => !taken.has(x) && x.p.of === n && Math.abs(x.e.amount - e.amount) < 0.01 * n && close(x.e));
+      const x = impd.find(x => !taken.has(x) && (x.e.link === undefined || x.e.link === e.id) && x.p.of === n && Math.abs(x.e.amount - e.amount) < 0.01 * n && close(x.e));
       if (x) { taken.add(x); x.e.man = e; continue; }
     }
     // parcela já paga fora do app: só aparece em fatura marcada como paga (não cobra nem ocupa limite de novo)
@@ -1013,7 +1017,7 @@ document.addEventListener('click', e => {
     case 'import': sheetImport(ds.id || ''); break;
     case 'import-card': sheetImport('', ds.id); break;
     case 'confirm-import': confirmImport(); break;
-    case 'del-tx': if (confirm('Excluir este lançamento importado?')) { state.tx = state.tx.filter(t => t.id !== ds.id); save(); closeSheet(); render(); } break;
+    case 'del-tx': if (confirm('Excluir este lançamento importado?')) { state.tx = state.tx.filter(t => t.id !== ds.id); delete (state.paidAdj ||= {})['i61:' + ds.id]; save(); closeSheet(); render(); } break;
     case 'ext-go': ui.tab = 'ext'; ui.extMode = ds.v; ui.extYm = ymOf(todayStr()); render(); window.scrollTo(0, 0); break;
     case 'ext-mode': ui.extMode = ds.v; render(); break;
     case 'ext-acc': ui.extAcc = ds.id || null; render(); break;

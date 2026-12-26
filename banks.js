@@ -259,9 +259,13 @@ function isOwnTransfer(text) {
   const key = full.split(' ').slice(0, 2).join(' ');
   return key.includes(' ') && norm(text).includes(key);
 }
-function applyImport(acc, res) {
+function applyImport(acc, res, dec) { // dec (v61): escolhas da prévia
   const today = todayStr();
   const seen = new Set(state.tx.filter(t => t.accountId === acc.id).map(t => t.id));
+  for (const t of state.tx) if (t.accountId === acc.id) {
+    if (dec && dec.alias[t.id]) t.alias = [...(t.alias || []), ...dec.alias[t.id]]; // mesma movimentação vinda de outro arquivo
+    for (const a of t.alias || []) seen.add(a);
+  }
   const occ = {}, added = [];
   let skipped = 0;
   for (const t of res.txs) {
@@ -269,23 +273,33 @@ function applyImport(acc, res) {
     const base = t.extId ? 'x' + t.extId : `${t.date}|${t.amount}|${norm(t.label + t.name).replace(/\s/g, '')}`;
     occ[base] = (occ[base] || 0) + 1;
     const id = acc.id + '-' + hashStr(base + '#' + occ[base]);
-    if (seen.has(id)) { skipped++; continue; }
+    if (seen.has(id) || (dec && dec.skip.has(id))) { skipped++; continue; }
     const text = `${t.label} ${t.name}`;
     const type = classify(text);
     const tx = { id, accountId: acc.id, date: t.date, label: t.label, name: t.name, amount: t.amount, type,
       category: guessCategory(text, t.amount, t.name), own: (type === 'pix' || type === 'transferencia') && isOwnTransfer(t.name), ...(t.extId ? { ext: t.extId } : {}) }; // ext: id da operação (opcional)
     state.tx.push(tx); added.push(tx); seen.add(id);
+    if (dec && dec.link[id]) linkStmt(acc, tx, dec.link[id]);
   }
-  if (res.balance != null && !isNaN(res.balance) && (!acc.balanceDate || (res.balanceDate || today) >= acc.balanceDate)) {
+  // v61: arquivo repetido (nada novo, mesmo dia) ou mesmo saldo no mesmo dia não refaz o marco
+  const same = acc.balanceDate && (res.balanceDate || today) === acc.balanceDate && (Math.abs(res.balance - acc.base) < 0.005 || (!added.length && !mkCurrent(acc)));
+  if (res.balance != null && !isNaN(res.balance) && !same && (!acc.balanceDate || (res.balanceDate || today) >= acc.balanceDate)) {
     const on = res.balanceDate || today, mk = mkCurrent(acc) && on === acc.balanceDate; // saldo conferido no mesmo dia do extrato
-    if (!mk || (Math.abs(res.balance - acc.base) >= 0.005 && confirm(`Você conferiu o saldo de ${acc.name} neste mesmo dia: ${money(acc.base)}. O extrato traz ${money(res.balance)}.\n\nOK = usar o do extrato\nCancelar = manter o conferido`)))
+    if (!mk || (Math.abs(res.balance - acc.base) >= 0.005 && (dec ? !dec.keepMk : confirm(`Você conferiu o saldo de ${acc.name} neste mesmo dia: ${money(acc.base)}. O extrato traz ${money(res.balance)}.\n\nOK = usar o do extrato\nCancelar = manter o conferido`))))
       setAnchor(acc, res.balance, on); // saldo final do extrato vira a nova abertura
   }
   const matched = reconcile(added);
   linkWorkTx(added); // entradas de trabalho já registradas com o mesmo id da operação: vincula, sem contar de novo
-  dupAfterAnchor(acc, added);
+  dupAfterAnchor(acc, dec ? added.filter(t => !dec.decided.has(t.id)) : added);
   save();
   return { added: added.length, skipped, matched };
+}
+// v61: a linha do extrato é um lançamento já feito no Planner: concilia, sem contar de novo
+function linkStmt(acc, tx, key) {
+  const A = state.paidAdj ||= {}, x = A[key];
+  if (!key.startsWith('w:')) tx.matched = key;
+  if (!state.paid[key] && !x) { state.paid[key] = true; A[key] = { amt: 0, acc: acc.id, recon: true }; }
+  else if (x && inAnchor(acc.id, tx.date) === true && adjActive(x, acc.baseAt)) x.at = Math.min(acc.baseAt, noonOf(tx.date)); // já estava no saldo informado
 }
 // Marca como pagas as contas/faturas do planner que aparecem no extrato. Exige: mesmo valor, até 7 dias,
 // mesma conta (quando a conta do item é conhecida) E o nome bater (palavra em comum, apelido conhecido
@@ -1079,6 +1093,7 @@ function formAccount(a = {}) {
 }
 function sheetImport(accId = '', cardId = '') {
   ui.pendingImport = null; ui.importCard = cardId;
+  setTimeout(() => { const s = $('#imp-status'); if (s && lt.undo && !s.innerHTML) s.innerHTML = '<button type="button" class="btn ghost block" data-action="lt-undo">Desfazer a última importação</button>'; });
   const ccard = cardId && state.cards.find(x => x.id === cardId);
   if (ccard) return openSheet(`${sheetHead('Importar fatura')}
     <p class="sheet-hint">Envie a fatura do cartão <b>${esc(ccard.name)}</b> em <b>PDF</b> ou <b>planilha Excel</b> (xlsx, xls ou csv). PDF: por enquanto só Mercado Pago. Planilha: qualquer banco, desde que tenha colunas de data, descrição e valor. O arquivo é lido só neste aparelho e não é enviado para lugar nenhum.</p>
@@ -1115,8 +1130,8 @@ async function handleImportFile(file) {
         <div class="kv mt-2"><span class="grow">Total da fatura</span><b>${money(res.total)}</b></div>
         <div class="kv"><span class="grow">${res.lines.length} lançamentos (${parc} parcelados)</span><b>${money(purchases)}</b></div>
         ${res.consumos != null ? `<div class="note ${ok ? 'pos' : 'neg'}">${ok ? '✓ Soma das compras confere com o resumo da fatura' : 'Atenção: a soma das compras não bate com o resumo (' + money(res.consumos) + ')'}</div>` : ''}
-        ${again ? '<div class="note">Esta fatura já foi importada: ela será substituída.</div>' : ''}
-        <div class="btns"><button class="btn primary" data-action="confirm-import">Importar fatura</button></div>`);
+        ${again ? '<div class="note">Esta fatura já foi importada.</div>' : ''}<div id="lt-box"></div>`);
+      ltStart(ui.pendingImport);
       return;
     }
     if (ui.importCard) throw new Error('Este arquivo parece ser um extrato de conta, não uma fatura de cartão. Para extratos, use Menu → Importar extrato.');
@@ -1135,40 +1150,14 @@ async function handleImportFile(file) {
       <div class="kv"><span class="grow">Saídas</span><b>${money(outs)}</b></div>
       ${res.balance != null ? `<div class="kv"><span class="grow">Saldo final ${res.balanceDate ? 'em ' + shortDate(res.balanceDate) : ''}</span><b>${money(res.balance)}</b></div>` : ''}
       ${future ? `<div class="note neg">${future} lançamento${future > 1 ? 's' : ''} com data futura (agendado${future > 1 ? 's' : ''}) ${future > 1 ? 'ficarão' : 'ficará'} de fora: ${res.txs.filter(t => t.date > todayStr()).slice(0, 3).map(t => `${esc(t.name || t.label)} ${money(Math.abs(t.amount))} em ${shortDate(t.date)}`).join('; ')}${future > 3 ? '…' : ''}. Importe de novo depois da data para incluí-los.</div>` : ''}
-      <div class="btns"><button class="btn primary" data-action="confirm-import">Importar</button></div>`);
+      <div id="lt-box"></div>`);
+    ltStart(ui.pendingImport);
   } catch (err) {
     console.error(err);
     st.innerHTML = card(`<div class="strong neg">Não consegui ler este arquivo.</div><p class="small">${esc(err.message || err)}</p>`);
   }
 }
-function confirmImport() {
-  const p = ui.pendingImport; if (!p) return;
-  if (p.type === 'card') {
-    const sel = $('#imp-card');
-    let c = state.cards.find(x => x.id === (sel ? sel.value : p.cardId));
-    if (c && !c.bank && p.res.bank !== 'outro') c.bank = p.res.bank; // próximas faturas já caem neste cartão
-    if (!c) { const b = BANKS[p.res.bank] || BANKS.outro; c = { id: uid(), name: b.name, bank: p.res.bank, last4: '', color: b.color, closingDay: p.res.closingDay || 1, dueDay: p.res.dueDay, limit: p.res.limit || 0 }; state.cards.push(c); }
-    if (!c.last4) c.last4 = p.res.lines.map(l => l.last4).filter(Boolean).pop() || '';
-    const ymPick = $('#imp-ym');
-    if (ymPick) { const y = ymPick.value; p.res.due = `${y}-${pad2(Math.min(c.dueDay || 10, dim(y)))}`; }
-    const r = applyInvoiceImport(c, p.res);
-    ui.pendingImport = null; closeSheet();
-    ui.tab = 'cards'; ui.cardIdx = state.cards.indexOf(c); ui.cardYm = ymOf(p.res.due); render();
-    toast(`Fatura importada: ${r.n} lançamentos${r.paid ? ' · já paga ✓' : ''}${r.moved.length ? ` · substituiu a cópia de ${r.moved.map(monthYear).join(', ')}` : ''}`);
-    return;
-  }
-  let acc = state.accounts.find(a => a.id === p.accId);
-  if (!acc) { acc = { id: uid(), bank: p.bank, name: BANKS[p.bank].name, base: 0, baseAt: Date.now(), balanceDate: null }; state.accounts.push(acc); }
-  if (p.res.holder && !state.profile.fullName) state.profile.fullName = p.res.holder;
-  const r = applyImport(acc, p.res);
-  ui.pendingImport = null; closeSheet();
-  ui.tab = 'ext'; ui.extMode = 'conta'; ui.extAcc = acc.id;
-  const last = p.res.txs.map(t => t.date).filter(d => d <= todayStr()).sort().pop();
-  if (last) ui.extYm = ymOf(last);
-  render();
-  const fut = p.res.txs.filter(t => t.date > todayStr()).length;
-  toast(`${r.added} lançamentos importados${r.skipped ? `, ${r.skipped} já existiam` : ''}${r.matched ? `, ${r.matched} contas marcadas como pagas` : ''}${fut ? `, ${fut} futuros ficaram de fora` : ''}${p.res.balance == null && !acc.noBase ? '. O arquivo não traz saldo: confira o saldo desta conta' : ''}`);
-}
+function confirmImport() { ltConfirm(); }
 
 // ================= Faturas de cartão de crédito =================
 const monthsBetween = (a, b) => { const [ya, ma] = a.split('-').map(Number), [yb, mb] = b.split('-').map(Number); return (yb - ya) * 12 + (mb - ma); };
@@ -1220,7 +1209,7 @@ function parseCardInvoice(pages, bank) {
   if (!lines.length) throw new Error('Não encontrei compras nesta fatura.');
   return { kind: 'card', bank, due, total, limit: lim ? parseBR(lim) : null, closingDay, dueDay: +dd, consumos: cons ? parseBR(cons[5]) : null, paidPrev: pm ? parseBR(pm[1]) : null, lines };
 }
-const ctxEntry = t => ({ id: t.id, name: t.name, date: t.date, category: t.category, amount: round2(t.amount * t.of) });
+const ctxEntry = t => ({ id: t.id, name: t.name, date: t.date, category: t.category, amount: round2(t.amount * t.of), link: t.link });
 function importedInvoiceItems(c, ym) {
   const items = [];
   const imported = Object.keys(state.invoices).filter(k => k.startsWith(c.id + ':')).map(k => k.split(':')[1]);

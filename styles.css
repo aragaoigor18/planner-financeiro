@@ -631,3 +631,7 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .qr-models .chip { min-height: var(--touch); max-width: 100%; overflow-wrap: anywhere; }
 .qr-more > summary { min-height: var(--touch); display: flex; align-items: center; font-size: var(--fs-callout); color: var(--c-text-2); cursor: pointer; }
 .qr-mask { -webkit-text-security: disc; }
+
+/* v61: prévia da importação */
+#lt-box select { min-height: var(--touch); max-width: 100%; }
+#lt-box .kv { flex-wrap: wrap; gap: var(--sp-2); overflow-wrap: anywhere; }
