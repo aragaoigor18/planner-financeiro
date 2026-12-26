@@ -50,7 +50,7 @@ function asAnswer(id) {
   if (id === 'mp') {
     if (!mpAccs().length) return { title: 'Nenhuma conta Mercado Pago cadastrada', period: '', rows: [], go: ['@accounts', 'Abrir Contas bancárias'] };
     const m = mpMonth(ym);
-    return { title: 'Mercado Pago · trabalho', period: mes, rows: [...mpAccs().map(a => asRow(`Saldo ${a.name}`, a.noBase ? 'não informado' : accBal(a), 'agora')), asRow('Entradas de trabalho', m.work), asRow('Retirado no mês', m.out, `${m.wds.length} retirada${m.wds.length === 1 ? '' : 's'}`)], go: ['home', 'Abrir Início'] };
+    return { title: 'Mercado Pago · trabalho', period: mes, rows: [...mpAccs().map(a => asRow(`Saldo ${a.name}`, a.noBase ? 'não informado' : accBal(a), 'agora')), asRow('Entradas de trabalho', m.work), asRow('Rendimentos', m.yld, 'separado do trabalho'), asRow('Retirado no mês', m.out, `${m.wds.length} retirada${m.wds.length === 1 ? '' : 's'}`)], go: ['home', 'Abrir Início'] };
   }
   if (id === 'month') { // os números do Relatório do mês
     const D = reportData(ym), b = D.bills;

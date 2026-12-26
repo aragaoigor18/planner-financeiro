@@ -546,10 +546,15 @@ function putWithdrawal(id, from, date, total, to, inc = {}) {
   A['w:' + id] = { amt: -sum, acc: from, ...when(from), wd: { date, total, to } };
   for (const [acc, v] of Object.entries(to)) A[`w:${id}:${acc}`] = { amt: v, acc, ...when(acc), of: id };
 }
+// Rendimento (v56): o indicador vem só dos marcos confirmados; a linha do extrato é evidência e não é trabalho.
+const isYieldTx = t => t.type === 'rendimento' || t.category === 'rendimento';
+const yieldMarks = () => { const ids = new Set(mpAccs().map(a => a.id)); return mkList().filter(m => ids.has(m.acc) && m.mk.yield56); };
+const yieldLive = m => !m.mk.undoAt && !m.mk.yield56.revokedAt;
+const yieldMonth = ym => yieldMarks().filter(m => yieldLive(m) && ymOf(m.mk.yield56.date) === ym).reduce((s, m) => s + m.mk.yield56.cents, 0) / 100;
 function mpMonth(ym) {
   const ids = new Set(mpAccs().map(a => a.id)), A = state.paidAdj || {};
   let work = 0, out = 0;
-  for (const t of state.tx) if (ids.has(t.accountId) && ymOf(t.date) === ym && t.amount > 0 && !t.own) work += t.amount; // extrato: entradas, sem transferências entre suas contas
+  for (const t of state.tx) if (ids.has(t.accountId) && ymOf(t.date) === ym && t.amount > 0 && !t.own && !isYieldTx(t)) work += t.amount; // extrato: entradas, sem transferências entre suas contas
   for (const e of eventsOf(ym)) if (e.kind === 'income' && e.paid && ids.has(e.accountId) && !state.tx.some(t => t.matched === e.key) && !workDupTx(e)) work += e.amount; // receitas recebidas nessa conta (não conciliadas; com provável par no extrato, conta só o extrato)
   const wds = withdrawals().filter(w => ids.has(w.from) && ymOf(w.date) === ym), pool = [...wds];
   out = wds.reduce((s, w) => s + w.amount, 0);
@@ -557,7 +562,7 @@ function mpMonth(ym) {
     const i = pool.findIndex(w => Math.abs(w.amount + t.amount) < 0.01 && Math.abs(toDate(w.date) - toDate(t.date)) <= 3 * 864e5);
     if (i >= 0) pool.splice(i, 1); else out -= t.amount;
   }
-  return { work: round2(work), out: round2(out), wds };
+  return { work: round2(work), out: round2(out), yld: yieldMonth(ym), wds };
 }
 function mpCardHtml() {
   const mps = mpAccs(); if (!mps.length) return '';
@@ -567,7 +572,26 @@ function mpCardHtml() {
     ${workDups().length ? `<button class="alert-strip warn mt-2" data-action="wk-dups">${ic('warn')}<span class="grow"><b>${workDups().length} entrada${workDups().length > 1 ? 's' : ''}</b> pode${workDups().length > 1 ? 'm' : ''} estar também no extrato · revisar</span>${ic('right', 'chev')}</button>` : ''}
     ${linkRow('', `Entradas de trabalho em ${monthLabel(ym)}`, money(m.work), 'wk-list')}
     ${linkRow('', `Retirado em ${monthLabel(ym)}`, money(m.out), 'wd-list')}
+    ${linkRow('', `Rendimentos em ${monthLabel(ym)}`, money(m.yld), 'yl-list')}
     <div class="btns"><button class="btn primary" data-action="wk-new">+ Entrada</button><button class="btn outline" data-action="wd-new">Registrar retirada</button></div>`);
+}
+function sheetYields(ym) {
+  ym = ym || ymOf(todayStr());
+  const rows = yieldMarks().filter(m => ymOf(m.mk.yield56.date) === ym);
+  openSheet(`${sheetHead('Rendimentos')}
+    <p class="sheet-hint">Diferenças que você classificou como rendimento na conferência de saldo. Não contam como trabalho.</p>
+    ${card(`<div class="monthnav month-pill"><button class="icon-btn" data-action="yl-ym" data-ym="${ymAdd(ym, -1)}" aria-label="Mês anterior">${ic('left')}</button><h2>${monthYear(ym)}</h2><button class="icon-btn" data-action="yl-ym" data-ym="${ymAdd(ym, 1)}" aria-label="Próximo mês">${ic('right')}</button></div>`)}
+    <div class="kv"><span class="grow">Total do mês</span><b class="pos">${money(yieldMonth(ym))}</b></div>
+    ${rows.length ? rows.map(m => { const a = state.accounts.find(x => x.id === m.acc); return card(`<div class="kv"><span class="grow">${shortDate(m.mk.yield56.date)} · ${esc(a.name)}</span><b class="pos">+ ${money(m.mk.yield56.cents / 100)}</b></div>
+      <p class="note mt-0">Saldo ${money(m.mk.calc)} → ${money(m.mk.bal)}${m.mk.undoAt ? ' · <span class="badge">desfeito</span>' : m.mk.yield56.revokedAt ? ' · <span class="badge">não é mais rendimento</span>' : ''}</p>
+      ${yieldLive(m) ? `<button type="button" class="btn outline block mt-2" data-action="yl-revoke" data-id="${m.id}">Não é rendimento</button>` : ''}
+      ${(mkCurrent(a) || {}).id === m.id ? `<button type="button" class="btn outline block mt-2" data-action="mk-undo" data-id="${m.id}">Desfazer esta conferência</button>` : ''}`); }).join('')
+      : emptyState('wallet', `Nenhum rendimento em ${monthLabel(ym)}`, 'Ao conferir o saldo do Mercado Pago, escolha "Rendimento do Mercado Pago".', '<button class="btn primary" data-action="mk-list">Conferir saldo</button>')}`);
+}
+function yieldRevoke(id) { // tira só a classificação: saldo e conferência ficam
+  const m = yieldMarks().find(x => x.id === id); if (!m || !yieldLive(m)) return false;
+  state.paidAdj['m:' + id] = { amt: 0, acc: m.acc, at: m.at, mk: { ...m.mk, yield56: { ...m.mk.yield56, revokedAt: Date.now() } } };
+  return true;
 }
 function sheetWdList() {
   const ws = withdrawals().slice(0, 24);
@@ -651,7 +675,7 @@ function workDupTx(e) {
   const en = e.type === 'entry' ? state.entries.find(x => x.id === e.ref) : e.kind ? e : null;
   if (!en || !en.work || ((state.paidAdj || {})['e:' + en.id] || {}).recon) return null;
   const ids = mpIds(), no = en.work.notDup || [];
-  return state.tx.find(t => ids.has(t.accountId) && !t.matched && t.amount > 0 && !t.own && Math.abs(t.amount - en.amount) < 0.01 && near(t.date, en.date, 3) && !no.includes(t.id)) || null;
+  return state.tx.find(t => ids.has(t.accountId) && !t.matched && t.amount > 0 && !t.own && !isYieldTx(t) && Math.abs(t.amount - en.amount) < 0.01 && near(t.date, en.date, 3) && !no.includes(t.id)) || null;
 }
 const workDups = () => state.entries.filter(e => e.work && state.paid['e:' + e.id] && workDupTx(e)).map(e => [e, workDupTx(e)]);
 function linkTx(en, t) { // o extrato já contém esse dinheiro: a entrada deixa de mexer no saldo
@@ -746,7 +770,7 @@ function sheetWorkList(ym) {
   const rows = [
     ...state.entries.filter(e => e.work && ids.has(e.accountId) && ymOf(e.date) === ym).map(e => ({ date: e.date, html: `<button class="item" data-action="wk-edit" data-id="${e.id}"><div class="ic inc">${ic('arrowDown')}</div><div class="grow"><div class="t">${esc(e.name)}</div><div class="s">${shortDate(e.date)} · ${WK_VIA[e.work.via] || 'Outros'}${((state.paidAdj || {})['e:' + e.id] || {}).recon ? ' · vinculada ao extrato' : workDupTx(e) ? ' · <span class="badge soon">pode estar no extrato</span>' : ''}</div></div><div class="v pos">+ ${money(e.amount)}</div></button>` })),
     ...eventsOf(ym).filter(e => e.kind === 'income' && e.paid && ids.has(e.accountId) && !(state.entries.find(x => x.id === e.ref) || {}).work && !state.tx.some(t => t.matched === e.key)).map(e => ({ date: e.date, html: `<div class="item"><div class="ic inc">${ic('arrowDown')}</div><div class="grow"><div class="t">${esc(e.name)}</div><div class="s">${shortDate(e.date)} · Receita recebida</div></div><div class="v pos">+ ${money(e.amount)}</div></div>` })),
-    ...state.tx.filter(t => ids.has(t.accountId) && ymOf(t.date) === ym && t.amount > 0 && !t.own && !String(t.matched || '').startsWith('e:')).map(t => ({ date: t.date, html: `<div class="item"><div class="ic inc">${ic('arrowDown')}</div><div class="grow"><div class="t">${esc(t.name)}</div><div class="s">${shortDate(t.date)} · Extrato importado</div></div><div class="v pos">+ ${money(t.amount)}</div></div>` })),
+    ...state.tx.filter(t => ids.has(t.accountId) && ymOf(t.date) === ym && t.amount > 0 && !t.own && !isYieldTx(t) && !String(t.matched || '').startsWith('e:')).map(t => ({ date: t.date, html: `<div class="item"><div class="ic inc">${ic('arrowDown')}</div><div class="grow"><div class="t">${esc(t.name)}</div><div class="s">${shortDate(t.date)} · Extrato importado</div></div><div class="v pos">+ ${money(t.amount)}</div></div>` })),
   ].sort((a, b) => b.date.localeCompare(a.date));
   openSheet(`${sheetHead('Entradas de trabalho')}
     ${card(`<div class="monthnav month-pill"><button class="icon-btn" data-action="wk-ym" data-ym="${ymAdd(ym, -1)}" aria-label="Mês anterior">${ic('left')}</button><h2>${monthYear(ym)}</h2><button class="icon-btn" data-action="wk-ym" data-ym="${ymAdd(ym, 1)}" aria-label="Próximo mês">${ic('right')}</button></div>`)}
@@ -770,6 +794,9 @@ document.addEventListener('click', e => {
   else if (a === 'wk-list') sheetWorkList(ymOf(todayStr()));
   else if (a === 'wk-ym') sheetWorkList(ds.ym);
   else if (a === 'wk-dups') sheetWorkDups();
+  else if (a === 'yl-list') sheetYields();
+  else if (a === 'yl-ym') sheetYields(ds.ym);
+  else if (a === 'yl-revoke') { if (confirm('Tirar a classificação de rendimento? O saldo e a conferência continuam.') && yieldRevoke(ds.id)) { save(); render(); sheetYields(); toast('Classificação removida'); } }
   else if (a === 'wk-del') { if (confirm('Desfazer esta entrada? O valor sai do saldo do Mercado Pago.')) { forgetWork(ds.id); save(); closeSheet(); render(); toast('Entrada desfeita'); } }
   else if (a === 'wk-link') { const d = ui.wkPending; if (!d) return; saveWork(d, { kind: ds.kind, id: ds.id }); ui.wkPending = null; save(); closeSheet(); render(); toast('Vinculada ao lançamento existente (conta uma vez)'); }
   else if (a === 'wk-other') { const f = $('#wk-form'); if (!f) return; f.other.value = '1'; f.requestSubmit(); }

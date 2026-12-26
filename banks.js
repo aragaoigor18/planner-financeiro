@@ -420,11 +420,14 @@ const mkList = accId => Object.entries(state.paidAdj || {}).filter(([k, x]) => k
   .map(([k, x]) => ({ id: k.slice(2), ...x })).sort((a, b) => b.at - a.at);
 const mkCurrent = a => { const m = mkList(a.id)[0]; return m && !m.mk.undoAt && m.at === a.baseAt ? m : null; }; // só o último, e sem saldo mais novo
 const mkWhen = a => mkCurrent(a) ? `Conferido em ${shortDate(dayOfTs(a.baseAt))} às ${hm(a.baseAt)}` : '';
-function mkConfirm(a, bal) {
+function mkConfirm(a, bal, kind) {
   settlePaidAdj();
   const calc = a.noBase ? null : accBal(a), prev = { base: a.base || 0, baseAt: a.baseAt || 0, balanceDate: a.balanceDate || null, noBase: !!a.noBase };
   setAnchor(a, bal, todayStr());
-  (state.paidAdj ||= {})['m:' + uid()] = { amt: 0, acc: a.id, at: a.baseAt, mk: { bal, calc, diff: calc == null ? null : round2(bal - calc), prev } };
+  const diff = calc == null ? null : round2(bal - calc);
+  // rendimento (v56): só classifica a diferença; o saldo já entrou pelo marco, não há segunda movimentação
+  const y = kind === 'yield' && a.bank === 'mercadopago' && diff > 0 ? { yield56: { cents: Math.round(diff * 100), date: todayStr() } } : {};
+  (state.paidAdj ||= {})['m:' + uid()] = { amt: 0, acc: a.id, at: a.baseAt, mk: { bal, calc, diff, prev, ...y } };
 }
 function mkUndo(id) {
   const m = mkList().find(x => x.id === id), a = m && state.accounts.find(x => x.id === m.acc);
@@ -728,7 +731,7 @@ function sheetMkList() {
       ${card(accs.map(a => `<button class="item" data-action="mk" data-id="${a.id}"><div class="ic">${bankDot(a.bank, 12)}</div><div class="grow"><div class="t">${esc(a.name)}</div><div class="s">${mkWhen(a) || 'Toque para conferir'}</div></div><div class="v">${accBalTxt(a)}</div></button>`).join(''))}
       ${hist.length ? card(`<div class="card-title">Histórico de conferências</div>${hist.map(m => { const a = accs.find(x => x.id === m.acc);
         return `<div class="kv"><span class="grow">${esc(a.name)} · ${shortDate(dayOfTs(m.at))} às ${hm(m.at)}</span></div>
-          <p class="note mt-0">Banco ${money(m.mk.bal)} · ${m.mk.diff == null ? 'primeiro saldo' : 'diferença ' + signed(m.mk.diff)}${m.mk.undoAt ? ' · <span class="badge">desfeito</span>' : ''}</p>
+          <p class="note mt-0">Banco ${money(m.mk.bal)} · ${m.mk.diff == null ? 'primeiro saldo' : 'diferença ' + signed(m.mk.diff)}${m.mk.yield56 && !m.mk.yield56.revokedAt ? ' · rendimento' : ''}${m.mk.undoAt ? ' · <span class="badge">desfeito</span>' : ''}</p>
           ${(mkCurrent(a) || {}).id === m.id ? `<button class="btn outline block mt-2" data-action="mk-undo" data-id="${m.id}">Desfazer esta conferência</button>` : ''}`; }).join('')}`) : ''}`;
   };
   openSheet(`${sheetHead('Conferir saldo')}
@@ -745,8 +748,13 @@ function sheetMk(id) {
       <p class="sheet-hint">Abra o app do banco e digite o <b>saldo disponível agora</b>.${a.bank === 'mercadopago' ? ' Conta de trabalho: fica separada das contas pessoais.' : ''}</p>
       ${field('Saldo no banco', '<input name="balance" inputmode="decimal" placeholder="0,00" required>', 'money')}
       <label class="field check"><input type="checkbox" name="neg"><span>Estou no negativo (cheque especial)</span></label>
+      <div id="mk-kind" hidden>
+        <p class="sheet-hint"><b>Como deseja registrar a diferença?</b> O rendimento aumenta seu saldo e fica separado das entradas de trabalho.</p>
+        <label class="field check"><input type="radio" name="kind" value="yield"><span>Rendimento do Mercado Pago</span></label>
+        <label class="field check"><input type="radio" name="kind" value="adj"><span>Ajuste de conciliação</span></label>
+      </div>
       <div id="mk-prev"></div>
-      <div class="btns"><button type="button" class="btn outline" data-action="mk-list">Cancelar</button><button class="btn primary">Confirmar</button></div>
+      <div class="btns"><button type="button" class="btn outline" data-action="mk-list">Cancelar</button><button class="btn primary" id="mk-ok">Confirmar</button></div>
     </form>`);
   paintMkPrev();
 }
@@ -755,18 +763,23 @@ function mkRead(f) {
   const ok = /\d/.test(raw) && /^[\sR$\-.,\d]+$/.test(raw);
   return { d, ok, bal: d.neg || raw.startsWith('-') ? -v || 0 : v };
 }
+// Só diferença positiva no Mercado Pago, com saldo anterior conhecido, pode ser rendimento
+const mkEligible = (a, r) => a.bank === 'mercadopago' && !a.noBase && r.ok && round2(r.bal - accBal(a)) > 0;
 function paintMkPrev() {
   const f = $('#mk-form'), box = $('#mk-prev'); if (!f || !box) return;
   const r = mkRead(f), a = state.accounts.find(x => x.id === r.d.id); if (!a) return;
   const calc = accBal(a), diff = round2(r.bal - calc), mp = a.bank === 'mercadopago';
   const mine = round2(state.accounts.filter(x => x.bank !== 'mercadopago').reduce((s, x) => s + accBal(x), 0));
   const line = (l, v) => `<div class="kv"><span class="grow">${l}</span><b>${v}</b></div>`;
+  const eligible = mkEligible(a, r), yl = eligible && r.d.kind === 'yield';
+  $('#mk-kind').hidden = !eligible; $('#mk-ok').textContent = yl ? 'Confirmar rendimento' : 'Confirmar';
   box.innerHTML = card(line('Saldo no Planner', a.noBase ? 'não informado' : money(calc)) + line('Saldo no banco', r.ok ? money(r.bal) : '—')
     + line('Diferença', r.ok && !a.noBase ? signed(diff) : '—') + line('Referência', `${toDate(todayStr()).toLocaleDateString('pt-BR')} às ${hm(Date.now())}`)
     + (r.ok ? `<div class="sep"></div>${line(esc(a.name), `${a.noBase ? 'não informado' : money(calc)} → ${money(r.bal)}`)}
       ${mp ? '' : line('Contas pessoais (sem Mercado Pago)', `${money(mine)} → ${money(round2(mine + diff))}`)}
       ${line('Total no Início', `${money(totalBalance())} → ${money(round2(totalBalance() + diff))}`)}
-      <p class="note">${diff || a.noBase ? 'Ajuste de conciliação: não é receita nem despesa.' : 'Sem diferença: fica registrada só a data da conferência.'}</p>` : ''));
+      ${yl ? `<div class="sep"></div>${line('Rendimento', money(diff))}${line('Saldo anterior', money(calc))}${line('Novo saldo', money(r.bal))}${line('Entradas de trabalho', 'sem alteração')}${line('Salário retirado', 'sem alteração')}` : ''}
+      <p class="note">${yl ? 'Rendimento: não conta como trabalho.' : diff || a.noBase ? 'Ajuste de conciliação: não é receita nem despesa.' : 'Sem diferença: fica registrada só a data da conferência.'}</p>` : ''));
 }
 document.addEventListener('input', e => { if (e.target.closest('#mk-form')) paintMkPrev(); });
 document.addEventListener('change', e => { if (e.target.closest('#mk-form')) paintMkPrev(); });
@@ -786,7 +799,10 @@ document.addEventListener('submit', e => {
   const r = mkRead(f), a = state.accounts.find(x => x.id === r.d.id); if (!a) return;
   if (!r.ok) return toast('Digite o saldo que aparece no banco');
   if (String(accBal(a)) !== r.d.seen) { f.elements.seen.value = accBal(a); paintMkPrev(); return toast('O saldo mudou: confira de novo antes de confirmar'); }
-  mkConfirm(a, r.bal); save(); render(); sheetMkList(); toast('Saldo conferido ✓');
+  const kind = mkEligible(a, r) ? r.d.kind : null;
+  if (mkEligible(a, r) && !kind) return toast('Escolha como registrar a diferença de saldo.');
+  mkConfirm(a, r.bal, kind); save(); render(); sheetMkList();
+  toast(kind !== 'yield' ? 'Saldo conferido ✓' : state.hidden ? 'Rendimento registrado com sucesso.' : 'Rendimento registrado e saldo conferido.');
 });
 
 // Extrato com lançamento de antes do saldo informado igual a um pagamento que descontou depois: é o mesmo?
