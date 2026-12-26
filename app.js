@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.1.64 · memória de estabelecimentos';
+const APP_VERSION = '1.1.65 · linha do tempo';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -17,6 +17,8 @@ const toDate = s => { const [y, m, d] = s.split('-').map(Number); return new Dat
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const BRL = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
 const money = v => state.hidden ? 'R$ ••••' : BRL.format(v || 0);
+// com o olho fechado, um nome que traz valor (em número ou por extenso) vira um genérico
+const tlSafe = (s, generic) => state.hidden && /\d|\b(reais|real|centavos?|mil|cem|cento|milh[aã]o|milh[oõ]es)\b/i.test(String(s)) ? generic : String(s);
 const shortMoney = v => {
   if (state.hidden) return '•••';
   const a = Math.abs(v), s = v < 0 ? '-' : '';
@@ -412,7 +414,11 @@ function renderTabs() {
 }
 function render() {
   renderTabs();
-  const v = { home: viewHome, ext: viewExt, cal: viewCal, pay: viewPay, cards: viewCards, menu: viewMenu, profile: viewProfile, bills: viewBills, rides: viewRides, report: viewReport, conf: viewConf, rcpt: typeof viewRcpt === 'function' ? viewRcpt : viewHome, inbox: typeof viewInbox === 'function' ? viewInbox : viewHome, assist: typeof viewAssist === 'function' ? viewAssist : viewHome }[ui.tab] || viewHome;
+  // v65: cada tela só é procurada quando pedida — um arquivo que ainda não carregou não derruba as outras
+  const opt = (name, fn) => () => (typeof window[name] === 'function' ? fn : viewHome)();
+  const routes = { home: () => viewHome(), ext: () => viewExt(), cal: () => viewCal(), pay: () => viewPay(), cards: () => viewCards(), menu: () => viewMenu(), profile: () => viewProfile(), bills: () => viewBills(), rides: () => viewRides(), report: () => viewReport(), conf: () => viewConf(),
+    rcpt: opt('viewRcpt', () => viewRcpt()), inbox: opt('viewInbox', () => viewInbox()), assist: opt('viewAssist', () => viewAssist()) };
+  const v = Object.hasOwn(routes, ui.tab) ? routes[ui.tab] : routes.home;
   // Uma tela que falhar ao desenhar não deixa o app em branco: mostra o erro e caminhos de volta
   let html;
   try { html = v(); } catch (e) {
@@ -811,6 +817,7 @@ function formEntry(kind, e = {}, preset = {}) {
   const accOpts = state.accounts.map(a => `<option value="a:${a.id}" ${'a:' + a.id === sel ? 'selected' : ''}>${inc ? 'Conta' : 'Débito/Pix'} ${esc(a.name)}</option>`).join('');
   const opts = (accOpts || `<option value="">${inc ? 'Conta / dinheiro' : 'Débito, Pix ou dinheiro'}</option>`) + (inc ? '' : state.cards.map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>Crédito ${esc(c.name)}</option>`).join(''));
   openSheet(`${sheetHead(e.id ? 'Editar lançamento' : inc ? 'Nova receita' : 'Nova despesa')}
+  ${e.id && typeof tl65 === 'function' ? tl65('entry', state.entries.find(x => x.id === e.id), preset.ym) : ''}
   <form data-form="entry">
     <input type="hidden" name="id" value="${e.id || ''}"><input type="hidden" name="kind" value="${kind}">
     ${field('Descrição', `<input name="name" required placeholder="${inc ? 'Ex.: Freela, reembolso' : 'Ex.: Mercado, farmácia'}" value="${esc(e.name || '')}">`)}
@@ -874,11 +881,13 @@ function sheetEvent(ev) {
   const [st, cls] = evStatus(ev);
   const inc = ev.kind === 'income';
   const r = ev.type === 'recurring' && state.recurring.find(x => x.id === ev.ref);
-  openSheet(`${sheetHead(esc(ev.name))}
+  const tl = typeof tl65 !== 'function' ? '' : ev.type === 'card' ? tl65('invoice', ev) : ev.type === 'recurring' ? tl65('fixed', ev) : tl65('entry', state.entries.find(x => x.id === ev.ref));
+  openSheet(`${sheetHead(esc(tlSafe(ev.name, 'Conta')))}
     ${card(`<div class="sum-lbl">${ev.type === 'card' ? 'Fatura do cartão' : ev.type === 'recurring' ? (inc ? 'Receita fixa' : 'Conta fixa') : (CATS[ev.category] || CATS.outros).name}</div>
       <div class="sum-value ${inc ? 'pos' : ''}">${money(ev.amount)}</div>
       <div class="row mt-2"><span class="grow small">${dayLabel(ev.date)}</span><span class="badge ${cls}">${st}</span></div>
       ${ev.paid && !inc ? `<div class="sep"></div>${linkRow('wallet', payInfo(ev.key), '', 'pay-edit', `data-key="${esc(ev.key)}"`)}${typeof rcptRowFor === 'function' ? rcptRowFor(ev.key) : ''}` : ''}`)}
+    ${tl}
     ${r ? `<form data-form="override"><input type="hidden" name="key" value="${ev.key}">
       ${field(`Valor só em ${monthLabel(ymOf(ev.date))} (ex.: conta de luz variou)`, `<input name="amount" inputmode="decimal" value="${fmtInput(ev.amount)}">`, 'money')}
       <button class="btn outline block">Atualizar valor deste mês</button></form>` : ''}
@@ -1009,6 +1018,7 @@ document.addEventListener('click', e => {
     case 'onboard': sheetName(); ui.onboard = 1; break;
     case 'demo': loadDemo(); break;
     case 'retry-render': render(); break;
+    case 'cf-open': if (typeof cfUi === 'object') cfUi.week = false; ui.tab = 'conf'; render(); scrollTo(0, 0); break;
     case 'edit-balance': hasAccounts() ? (ui.tab = 'profile', render()) : sheetBalance(); break;
     case 'edit-fullname': openSheet(`${sheetHead('Nome completo')}<form data-form="fullname">${field('Como aparece nos extratos', `<input name="fullName" value="${esc(state.profile.fullName || '')}">`)}<p class="sheet-hint">Usado para reconhecer Pix e transferências entre as suas próprias contas.</p><div class="btns"><button class="btn primary">Salvar</button></div></form>`); break;
     case 'new-acc': formAccount(); break;
@@ -1074,7 +1084,7 @@ document.addEventListener('click', e => {
     }
     case 'edit-rec': formRecurring(state.recurring.find(r => r.id === ds.id)); break;
     case 'edit-card': formCard(state.cards.find(c => c.id === ds.id)); break;
-    case 'edit-entry': { const en = state.entries.find(x => x.id === ds.id); if (en) formEntry(en.kind, en); break; }
+    case 'edit-entry': { const en = state.entries.find(x => x.id === ds.id); if (en) formEntry(en.kind, en, { ym: ds.ym }); break; }
     case 'del-entry': if (confirm('Excluir este lançamento?')) { forgetEntry(ds.id); save(); closeSheet(); render(); } break;
     case 'del-rec': if (confirm('Excluir esta conta fixa de todos os meses?')) { state.recurring = state.recurring.filter(x => x.id !== ds.id); repricePaid(); save(); closeSheet(); render(); } break;
     case 'del-card': if (confirm('Excluir o cartão e todas as compras dele?')) { state.cards = state.cards.filter(x => x.id !== ds.id); state.entries = state.entries.filter(x => x.cardId !== ds.id); state.cardTx = state.cardTx.filter(x => x.cardId !== ds.id); for (const k in state.invoices) if (k.startsWith(ds.id + ':')) delete state.invoices[k]; repricePaid(); ui.cardIdx = 0; save(); closeSheet(); render(); } break;
@@ -1129,6 +1139,7 @@ document.addEventListener('submit', e => {
       if (chose) cmChoose('entries', old, old.category, 'entry');
       if (wasPaid && !reconciled && !old.cardId) setPaid(evOf(old), true, { ...po, inc }); // …e refaz com o valor/conta/data novos
     } else {
+      en.createdAt65 = Date.now();
       state.entries.push(en);
       if (f.dataset.cat === '1' && en.kind === 'expense') cmChoose('entries', en, en.category, 'entry');
       if (!en.cardId && en.date <= todayStr()) setPaid(evOf(en), true, { inc }); // já aconteceu: entra como pago e ajusta o saldo

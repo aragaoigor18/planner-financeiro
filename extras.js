@@ -290,6 +290,7 @@ function addRide(r) {
     Object.assign(old, en);
     if (was && !old.cardId) setPaid(ev(old), true, { ...po, inc });
   } else {
+    en.createdAt65 = Date.now();
     state.entries.push(en);
     if (!en.cardId && en.date <= todayStr()) setPaid({ key: 'e:' + en.id, kind: 'expense', amount: en.amount, accountId: null, date: en.date }, true, { inc: r.inc });
   }
@@ -449,7 +450,7 @@ function payInfo(key) {
   const a = (state.paidAdj || {})[key];
   if (!a || !a.via) return 'Forma e banco não informados · informar';
   const where = a.via === 'credito' ? ((state.cards.find(c => c.id === (a.card || a.lcard)) || {}).name || 'cartão') : accName(a.lacc || a.acc) || 'banco não informado';
-  return `${VIA[a.via] || 'Transferência'} · ${esc(where)}${a.pd ? ' · ' + shortDate(a.pd) : ''}`;
+  return `${VIA[a.via] || 'Transferência'} · ${esc(tlSafe(where, a.via === 'credito' ? 'cartão' : 'conta'))}${a.pd ? ' · ' + shortDate(a.pd) : ''}`;
 }
 // O efeito do pagamento já está dentro de um saldo informado/extrato? Então editar só registra a informação.
 function payAbsorbed(key) {
@@ -749,7 +750,7 @@ function saveWork(d, link) {
     Object.assign(old, { name: d.name, amount: d.amount, date: d.date, accountId: d.acc, work });
     if (!recon) setPaid({ key, kind: 'income', amount: old.amount, accountId: old.accountId, date: old.date }, true, { inc });
   } else {
-    en = { id: uid(), kind: 'income', name: d.name, amount: d.amount, date: d.date, category: 'salario', accountId: d.acc, work };
+    en = { id: uid(), kind: 'income', name: d.name, amount: d.amount, date: d.date, category: 'salario', accountId: d.acc, work, createdAt65: Date.now() };
     state.entries.push(en);
     if (link && link.kind === 'tx') { const t = state.tx.find(x => x.id === link.id); if (t) linkTx(en, t); }
     else setPaid({ key: 'e:' + en.id, kind: 'income', amount: en.amount, accountId: en.accountId, date: en.date }, true, { inc: d.inc });
@@ -889,6 +890,7 @@ function ibConfirm(key, o = {}) {
     applyPaid(ev, true, pay); ibPut(key, { status: 'done', target: hit.v }); return '';
   }
   const en = { id, kind: 'expense', name: p.name, amount, date: p.date, category: o.cat || guessCategory(p.name, -amount, p.name) || 'outros', ...(o.cat ? { cat64: { m: 'own' } } : cmMark(p.name)), accountId: credit ? null : o.acc || null, installments: 1, ...(credit ? { cardId: o.card } : {}), ...(inMark ? { inMark: true } : {}) };
+  en.createdAt65 = Date.now();
   state.entries.push(en);
   if (!credit) applyPaid({ key: 'e:' + id, kind: 'expense', amount, accountId: en.accountId, date: p.date }, true, pay);
   if (o.cat) cmConfirm({ name: p.name, cat: o.cat, t: 'e:' + id, origin: 'inbox' });
@@ -938,7 +940,7 @@ function ibItems() {
 }
 function ibHomeHtml() {
   let n = null; try { n = ibItems().length; } catch (e) { console.warn('caixa', e && e.message); } // nunca derruba o Início
-  return card(linkRow('receipt', 'Caixa de entrada', n == null ? '' : n ? `${n} pendência${n > 1 ? 's' : ''}` : 'Sem pendências', 'ib-inbox')
+  return card(linkRow('receipt', 'Caixa de entrada', n == null ? 'Temporariamente indisponível' : n ? `${n} pendência${n > 1 ? 's' : ''}` : 'Sem pendências', 'ib-inbox')
     + linkRow('check', 'Conferência do dia', '', 'cf-open'), 'ib-home');
 }
 const ibRow = (attrs, icon, title, sub, value) => `<button class="item" ${attrs}><div class="ic">${ic(icon)}</div><div class="grow"><div class="t">${title}</div><div class="s">${sub}</div></div>${value == null ? '' : `<div class="v">${money(value)}</div>`}</button>`;

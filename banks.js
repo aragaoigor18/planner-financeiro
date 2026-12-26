@@ -1068,10 +1068,11 @@ function sheetTx(id) {
   const t = state.tx.find(x => x.id === id);
   if (!t) { const m = id.startsWith('m-') && state.entries.find(e => e.id === id.slice(2)); if (m) formEntry(m.kind, m); return; }
   const inc = t.amount > 0;
-  openSheet(`${sheetHead(esc(t.name))}
-    ${card(`<div class="sum-lbl">${esc([t.label || (TX_TYPES[t.type] || TX_TYPES.outros).name, accName(t.accountId)].filter(Boolean).join(' · '))}</div>
+  openSheet(`${sheetHead(esc(tlSafe(t.name, 'Movimento')))}
+    ${card(`<div class="sum-lbl">${esc([t.label || (TX_TYPES[t.type] || TX_TYPES.outros).name, tlSafe(accName(t.accountId) || '', 'Conta')].filter(Boolean).join(' · '))}</div>
       <div class="sum-value ${inc ? 'pos' : ''}">${inc ? '+ ' : '- '}${money(Math.abs(t.amount))}</div>
       <div class="small mt-2">${dayLabel(t.date)}</div>`)}
+    ${typeof tl65 === 'function' ? tl65('tx', t) : ''}
     <form data-form="tx"><input type="hidden" name="id" value="${esc(t.id)}">
       ${field('Tipo de movimentação', `<select name="type">${Object.entries(TX_TYPES).map(([k, v]) => `<option value="${k}" ${k === t.type ? 'selected' : ''}>${v.name}</option>`).join('')}</select>`)}
       <div class="field-lbl">Categoria</div>
@@ -1391,11 +1392,12 @@ function cleanupState() {
 function sheetCardTx(id) {
   const t = state.cardTx.find(x => x.id === id); if (!t) return;
   const c = state.cards.find(x => x.id === t.cardId);
-  openSheet(`${sheetHead(esc(t.name))}
-    ${card(`<div class="sum-lbl">${esc(c ? c.name : 'Cartão')}${t.last4 ? ' · final ' + esc(t.last4) : ''}${t.of > 1 ? ` · parcela ${t.n}/${t.of}` : ''}</div>
+  openSheet(`${sheetHead(esc(tlSafe(t.name, 'Compra')))}
+    ${card(`<div class="sum-lbl">${esc(c ? tlSafe(c.name, 'Cartão') : 'Cartão')}${t.last4 ? ' · final ' + esc(t.last4) : ''}${t.of > 1 ? ` · parcela ${t.n}/${t.of}` : ''}</div>
       <div class="sum-value">${money(t.amount)}</div>
       ${t.of > 1 ? `<div class="small">Total da compra: ${money(t.amount * t.of)}</div>` : ''}
       <div class="small mt-2">Compra em ${dayLabel(t.date)} · fatura de ${monthYear(t.ym)}</div>`)}
+    ${typeof tl65 === 'function' ? tl65('ctx', t) : ''}
     ${c ? `<button type="button" class="btn outline block mt-2" data-action="pc-line" data-id="${esc(t.id)}">Corrigir parcelas</button>` : ''}
     <form data-form="ctx"><input type="hidden" name="id" value="${esc(t.id)}">
       <div class="field-lbl">Categoria</div>
@@ -1405,7 +1407,7 @@ function sheetCardTx(id) {
 }
 
 function cardItemRow({ e, p, imp, proj }, showDate) {
-  const attrs = imp ? `data-ctx="${esc(imp)}"` : `data-action="edit-entry" data-id="${e.id}"`;
+  const attrs = imp ? `data-ctx="${esc(imp)}"` : `data-action="edit-entry" data-id="${e.id}"${p.ym ? ` data-ym="${p.ym}"` : ''}`;
   const cat = (CATS[e.category] || CATS.outros);
   return `<button class="item" ${attrs}><div class="ic">${ic(cat.icon)}</div>
     <div class="grow"><div class="t">${esc(e.name)}</div><div class="s">${showDate ? shortDate(e.date) + ' · ' : ''}${cat.name}${p.of > 1 ? ` · parcela ${p.n}/${p.of}` : ''}${proj ? ' · <span class="badge soon">prevista</span>' : ''}</div></div>

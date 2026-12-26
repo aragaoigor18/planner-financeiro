@@ -4,8 +4,6 @@
 
 const cfUi = { week: false };
 const CF_STALE = 7; // dias sem saldo novo (conferido ou de extrato) até pedir conferência
-MENU_ITEMS.splice(0, 0, ['conf', 'Conferência do dia', 'check', 'conferir hoje semana saldos faturas limites vencimentos em dia atenção']);
-MENU_TABS.push('conf');
 
 // Vencimentos: os da faixa do Início (dueItems) + atrasos mais antigos que ela não alcança + o resto da semana
 function cfAgenda(t) {
@@ -207,7 +205,15 @@ document.addEventListener('click', e => {
   const act = a.dataset.action;
   if (act === 'cf-mode') { cfUi.week = a.dataset.week === '1'; cfOpen.clear(); render(); }
   else if (act === 'cf-pay') { ui.tab = 'pay'; ui.payYm = a.dataset.ym; render(); scrollTo(0, 0); }
-  else if (act === 'cf-open') { cfUi.week = false; ui.tab = 'conf'; render(); scrollTo(0, 0); }
   else if (act === 'cf-retry') render();
   else if (act === 'cf-edit') { if (state.hidden) toast('Mostre os valores para editar o cartão.'); else formCard(state.cards.find(c => c.id === a.dataset.id)); }
 });
+
+// v65: registra no Menu só depois de o arquivo inteiro carregar, sem duplicar; quem esperava a tela é redesenhado
+function cfRegister() {
+  if (MENU_ITEMS.some(m => m[0] === 'conf')) return;
+  MENU_ITEMS.splice(0, 0, ['conf', 'Conferência do dia', 'check', 'conferir hoje semana saldos faturas limites vencimentos em dia atenção']);
+  MENU_TABS.push('conf');
+  if (['conf', 'menu'].includes(ui.tab) && !document.querySelector('#sheet-root .sheet')) render();
+}
+cfRegister();

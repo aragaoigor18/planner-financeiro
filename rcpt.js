@@ -219,6 +219,7 @@ function rcApply(d, target) {
   const en = { id: uid(), kind: 'expense', name: d.name, amount: d.amount, date: d.date, category: d.cat || guessCategory(d.name, -d.amount, d.name) || 'outros', accountId: d.acc || null, installments: 1, ...(d.ext ? { rid: d.ext } : {}), ...(d.cat ? { cat64: { m: 'own' } } : cmMark(d.name)) };
   if (d.cat) cmConfirm({ name: d.name, cat: d.cat, t: 'e:' + en.id, origin: 'receipt' });
   if (via === 'credito') { const c = cardsForAcc(d.acc)[0]; if (!c) throw new Error('Cadastre um cartão para lançar no crédito'); en.cardId = c.id; en.accountId = null; if (d.inMark) en.inMark = true; state.entries.push(en); return { kind: 'entry', id: en.id }; } // compra na fatura: não mexe no saldo agora
+  en.createdAt65 = Date.now();
   state.entries.push(en);
   applyPaid({ key: 'e:' + en.id, kind: 'expense', amount: en.amount, accountId: en.accountId, date: en.date }, true, via ? { via, acc: d.acc, pd: d.date, inc: d.inc } : { inc: d.inc });
   return { kind: 'ev', id: 'e:' + en.id };

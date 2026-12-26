@@ -666,3 +666,7 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 
 /* v64: memória de estabelecimentos */
 .cm-use { margin: 0 0 var(--sp-3); white-space: normal; overflow-wrap: anywhere; }
+/* v65 */
+.tl-list { list-style: none; margin: var(--sp-2) 0 0; padding: 0; }
+.tl-list li { border-left: 1.5px solid var(--c-line); padding: var(--sp-1) 0 var(--sp-1) var(--sp-3); font-size: var(--fs-callout); overflow-wrap: anywhere; }
+.tl-list time { display: block; font-size: var(--fs-caption); color: var(--c-text-2); }
