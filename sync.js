@@ -112,8 +112,8 @@ async function pullOnce(c, onlyIfNewerThan) {
 // Envio atômico (itens 2 e 5): partes + meta num único commit do Firestore, condicionado à versão do meta
 // que este aparelho leu (updateTime). Se outro aparelho gravou no meio, o servidor recusa e a gente
 // baixa, junta e tenta de novo — nada é sobrescrito em silêncio, e um envio interrompido não grava nada.
-async function pushRemote(c, rev, prevTime, keepalive) {
-  const json = JSON.stringify(state), seq = curSeq(); // foto do estado e da fila no mesmo instante
+async function pushRemote(c, rev, prevTime, keepalive, data = state) { // data: cópia candidata (v68), fora da junção automática
+  const candidate = data !== state, json = JSON.stringify(data), seq = curSeq(); // decidido antes de qualquer espera // foto do estado e da fila no mesmo instante
   const blob = await encryptState(JSON.parse(json), c.encKey);
   const n = Math.max(1, Math.ceil(blob.length / CHUNK));
   const base = `projects/${c.projectId}/databases/(default)/documents/users/${c.uid}/sync/`, writes = [];
@@ -122,7 +122,7 @@ async function pushRemote(c, rev, prevTime, keepalive) {
     currentDocument: prevTime ? { updateTime: prevTime } : { exists: false } });
   const body = JSON.stringify({ writes }), t0 = Date.now();
   const r = await fetch(`https://firestore.googleapis.com/v1/projects/${encodeURIComponent(c.projectId)}/databases/(default)/documents:commit`, {
-    method: 'POST', headers: { Authorization: 'Bearer ' + await fbToken(c), 'Content-Type': 'application/json' }, body, keepalive: !!keepalive && body.length < 60000 });
+    method: 'POST', headers: { Authorization: 'Bearer ' + await fbToken(c), 'Content-Type': 'application/json' }, body, keepalive: !!keepalive && body.length < 60000, ...(candidate && AbortSignal.timeout ? { signal: AbortSignal.timeout(25000) } : {}) });
   const j = await r.json().catch(() => ({})), t1 = Date.now();
   if (!r.ok) {
     const st = j.error && j.error.status;
@@ -236,7 +236,7 @@ async function flushOnHide() {
     const r = await pushRemote(c, (c.rev || 0) + 1, c.metaTime, true);
     updCfg(x => { x.rev = (c.rev || 0) + 1; x.metaTime = r.time; x.sentSeq = Math.max(x.sentSeq || 0, r.seq); x.lastOk = x.lastPushAt = new Date().toISOString(); x.lastErr = ''; if (r.skew != null) x.skew = r.skew;
       x.lastHide = `enviado · ${r.kb} KB${r.ka ? '' : ' (acima de 60 KB: o iOS pode cortar; o que faltar sobe ao abrir)'} · ${new Date().toISOString()}`; });
-  } catch (e) { console.warn('envio ao fechar', e); updCfg(x => { x.lastHide = `não enviado (${e.message || e}): sobe ao abrir · ${new Date().toISOString()}`; }); }
+  } catch (e) { console.warn('envio ao fechar', e && e.message); updCfg(x => { x.lastHide = `não enviado (${e.message || e}): sobe ao abrir · ${new Date().toISOString()}`; }); }
   finally { sy.busy = false; paintSync(); }
 }
 
@@ -244,7 +244,7 @@ async function flushOnHide() {
 const _save = save;
 save = function () {
   _save();
-  if (sy.applying) return;
+  if (sy.applying || holdSave) return; // prévia em cópia: nada entra na fila de envio
   const c = syncCfg(); if (!c || !c.uid) return;
   bumpSeq(); scheduleSync(); paintSync();
 };
@@ -678,7 +678,17 @@ window.addEventListener('pageshow', e => { if (e.persisted && $('#login')) { set
 // para abrir, basta a senha do planner. Backups antigos (JSON aberto) continuam podendo ser restaurados.
 // Sem conta conectada (item 13): pede uma senha só para este arquivo, na hora, e criptografa com ela.
 const LOCAL_BACKUP = 'backup-local';
+function ask68(title, html, buttons) { // folha com escolha explícita; fechar pelo X = não decidir
+  return new Promise(ok => {
+    openSheet(`${sheetHead(title)}${html}${buttons.map(([v, label, cls]) => `<button type="button" class="btn ${cls || 'outline'} block mt-2" data-ask68="${v}">${label}</button>`).join('')}`);
+    for (const b of document.querySelectorAll('#sheet-root [data-ask68]')) b.onclick = () => { closeSheet(); ok(b.dataset.ask68); };
+  });
+}
+const NOHELP68 = 'Não consegui preparar o backup com segurança. Feche e abra o app e tente de novo.';
 async function exportBackup() {
+  if (typeof fqBackupState !== 'function') return toast(NOHELP68); // nunca exporta o estado inteiro
+  if (await ask68('Gerar backup', '<p class="sheet-hint">O arquivo guarda os dados do Planner e as propostas que já chegaram à Caixa. A chave para abrir novas mensagens do WhatsApp fica na sincronização protegida. Se trocar de aparelho, sincronize antes de restaurar.</p>',
+    [['go', 'Entendi, gerar arquivo', 'primary'], ['', 'Cancelar']]) !== 'go') return;
   const c = syncCfg();
   let email, key;
   if (c && c.encKey && c.email) { email = c.email; key = c.encKey; }
@@ -687,7 +697,7 @@ async function exportBackup() {
     toast('Criptografando…');
     email = LOCAL_BACKUP; key = (await deriveSecrets(LOCAL_BACKUP, pass)).encKey;
   }
-  const data = await encryptState(typeof fqBackupState === 'function' ? fqBackupState(state) : state, key);
+  const data = await encryptState(fqBackupState(state), key);
   download(`planner-backup-${todayStr()}.planner.json`, JSON.stringify({ format: 'planner-backup', v: 1, email, at: new Date().toISOString(), data }), 'application/json');
   toast('Backup criptografado gerado');
 }
@@ -741,6 +751,20 @@ function askBackupPass(email) {
     f.addEventListener('submit', e => { e.preventDefault(); e.stopImmediatePropagation(); ok(new FormData(f).get('pass')); }, true);
   });
 }
+async function restore68(next) {
+  const c = syncCfg(), online = !!(c && c.uid);
+  const pick = await ask68('Restaurar backup', `<p class="sheet-hint">A restauração substitui os dados deste aparelho e pode substituir a cópia sincronizada. As propostas do arquivo voltam à Caixa. Mensagens que ainda estão na fila precisam da configuração anterior.</p>
+    <p class="note">No arquivo: ${next.entries.length} lançamentos, ${next.cards.length} cartões, ${next.tx.length} movimentos de conta.</p>
+    <p class="note">${fqKeys().length ? 'A configuração do WhatsApp deste aparelho será mantida.' : online ? 'Primeiro o Planner lê a cópia sincronizada, para recuperar a configuração do WhatsApp.' : 'Sem a sincronização anterior, você terá de reativar o WhatsApp. As mensagens antigas que ainda não chegaram à Caixa não poderão ser abertas com a nova configuração.'}</p>`,
+    [['go', online ? 'Sincronizar e restaurar' : 'Restaurar só com o arquivo', 'primary'], ['', 'Cancelar']]);
+  if (pick !== 'go') return;
+  if (online) { // lê a nuvem antes de qualquer substituição
+    const wait = async () => { for (let i = 0; i < 80 && sy.busy; i++) await new Promise(r => setTimeout(r, 250)); };
+    await wait(); if (!c.expired && navigator.onLine) await syncNow('restaurar'); await wait();
+    if (c.expired || !navigator.onLine || sy.busy || sy.err) return alert('Não deu para ler a cópia sincronizada agora. Nada foi substituído. Entre na conta, confira a internet e tente de novo.');
+  }
+  replaceState(fqKeepKeys(next)); if (syncCfg()) { localStorage.setItem(FORCE_KEY, '1'); bumpSeq(); scheduleSync(300); } render(); toast('Backup restaurado');
+}
 function importBackup() {
   const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.json,application/json';
   inp.onchange = async () => {
@@ -753,10 +777,10 @@ function importBackup() {
         if (!plain) { const pass = await askBackupPass(data.email); plain = await decryptState(data.data, (await deriveSecrets(data.email, pass)).encKey); }
         data = plain;
       }
-      const next = validateBackup(data);
+      if (typeof fqBackupState !== 'function' || typeof fqKeepKeys !== 'function') throw new Error(NOHELP68);
+      const next = fqBackupState(validateBackup(data)); // chave vinda de arquivo nunca entra
       closeSheet();
-      if (!confirm(`Substituir os dados deste aparelho pelo backup? (${next.entries.length} lançamentos, ${next.cards.length} cartões, ${next.tx.length} movimentos de conta)`)) return;
-      replaceState(typeof fqKeepKeys === 'function' ? fqKeepKeys(next) : next); if (syncCfg()) { localStorage.setItem(FORCE_KEY, '1'); bumpSeq(); scheduleSync(300); } render(); toast('Backup restaurado');
+      await restore68(next);
     } catch (e) { closeSheet(); alert('Não deu para restaurar: ' + (/diferente/.test(e.message) ? 'senha do planner errada.' : e.message || 'arquivo de backup inválido.')); }
   };
   inp.click();

@@ -15,11 +15,11 @@ const F66_TXT = {
   'ref-antiga': 'Referência do banco antiga', 'ref-ok': 'Referência do limite', 'repetida': 'Possível fatura repetida', 'caixa': 'Proposta esperando decisão',
   'categoria': 'Lançamentos sem categoria', 'recibo': 'Comprovante sem vínculo', 'envio': 'Falta sincronizar comprovantes', 'trabalho-repetido': 'Entrada de trabalho possivelmente repetida',
   'vencidas': 'Contas vencidas em aberto', 'hoje': 'Contas que vencem hoje', 'leitura': 'Informação que não foi possível ler', 'importacao-andamento': 'Importação esperando sua decisão',
-  'extrato-split': 'A retirada pode aparecer também no extrato',
+  'extrato-split': 'Transferências para conferir no “Retirado”',
 };
 const f66Code = key => key.split('/')[0];
 const f66Label = key => F66_TXT[f66Code(key)] || (f66Code(key).startsWith('erro-') ? 'Informação que não foi possível ler' : 'Pendência');
-const f66Sig = r => [r.key, r.st, r.impact, r.day || ''].join('|');
+const f66Sig = r => canon([r.key, r.st, r.impact, r.day || '', r.facts ?? null]); // texto canônico inteiro: valor mudou, aceite cai
 const f66MonthName = ym => monthYear(ym).toLowerCase();
 const f66Br = d => d.split('-').reverse().join('/');
 const f66Who = (kind, x) => { const list = kind === 'acc' ? state.accounts : state.cards; return state.hidden ? `${kind === 'acc' ? 'Conta' : 'Cartão'} ${list.indexOf(x) + 1}` : String(x.name); };
@@ -48,7 +48,7 @@ function f66Read(ym) {
     }
     const inboxRows = r.inbox ? r.inbox.rows : [];
     for (const p of r.products) safe(p.kind === 'acc' ? 'uma conta' : 'um cartão', () => p.kind === 'acc' ? f66Acc(add, p, ym, t) : f66Card(add, p, ym, t, inboxRows));
-    safe('a Caixa de entrada', () => inboxRows.filter(x => !x.card).forEach((x, i) => {
+    safe('a Caixa de entrada', () => inboxRows.filter(x => !x.card && x.action !== 'wd-list').forEach((x, i) => {
       const raw = x.action === 'ib-prop' || x.action === 'rc-open', title = state.hidden ? x.sub : `${raw ? esc(x.title) : x.title} · ${esc(x.sub)}`;
       const id = (x.data.match(/="([^"]*)"/) || [])[1] || String(i);
       if (x.action === 'ib-uncat') add('categoria', 'pendente', 'nenhum', state.hidden ? 'Já registrados, falta classificar' : title, x.action);
@@ -70,17 +70,69 @@ function f66Read(ym) {
     if (p) add('importacao-andamento', 'pendente', 'incerto', 'Há uma importação esperando sua decisão', p.cardId ? 'import-card' : 'import', `data-id="${esc(p.cardId || p.accId || '')}"`);
   });
   safe('as retiradas', () => {
-    const mps = new Set(mpAccs().map(a => a.id));
-    for (const w of withdrawals()) if (mps.has(w.from) && ymOf(w.date) === ym && f66SplitInTx(w.from, w.date, Object.values(w.to || {})))
-      add('extrato-split/' + w.id, 'atencao', 'possivel', 'Uma retirada dividida pode aparecer também no extrato. O total “Retirado” pode contar em dobro', 'wd-list');
+    for (const g of mpOut().pending) if (g.months.includes(ym))
+      add('extrato-split/' + g.key, 'atencao', 'possivel', 'Há transferências do extrato para conferir. O “Retirado” está provisório', 'wd-list', `data-ym="${ym}"`);
   });
-  return [...map.values()];
+  const rows = [...map.values()];
+  for (const x of f66Risks(rows)) try { x.facts = f66Facts(x.key, ym); } catch (e) { console.warn('evidência', f66Code(x.key), e && e.name); x.blocked = true; }
+  return rows;
 }
-// Só avisa: a conta do indicador "Retirado" (mpMonth) e os saldos não mudam.
-function f66SplitInTx(from, date, parts) {
-  if (parts.filter(v => v > 0).length < 2) return false;
-  return state.tx.some(t => t.accountId === from && t.own && t.amount < 0 && Math.abs(toDate(t.date) - toDate(date)) <= 3 * 864e5 && parts.some(v => Math.abs(v + t.amount) < 0.005));
+// v68: fatos financeiros de cada risco, em centavos, tirados dos próprios objetos. Fora: nome, ordem, olho, relógio.
+const c68m = v => v == null || isNaN(v) ? null : Math.round(v * 100);
+const sum68 = l => l.reduce((s, x) => s + (x.v || 0), 0);
+const list68 = l => l.map(x => canon(x)).sort();
+function f66Inv(c, ym) {
+  const v = invoice(c, ym);
+  return { ym, total: c68m(v.total), detalhe: c68m(v.detail), diferenca: c68m(v.semDet), paga: !!state.paid[`c:${c.id}:${ym}`], venc: v.due, marco: v.mk ? v.mk.fm : null,
+    imp: state.invoices[`${c.id}:${ym}`] || null, itens: list68(v.items.map(x => ({ r: ref67(x), link: x.e.link ?? null }))) };
 }
+function f66Facts(key, ym) {
+  const [code, a, b] = key.split('/'), t = todayStr();
+  const acc = state.accounts.find(x => x.id === a), card = state.cards.find(x => x.id === a);
+  if (code === 'saldo') return { amt: { saldo: acc.noBase ? null : c68m(accBal(acc)) }, sem: !!acc.noBase, base: c68m(acc.base), data: acc.balanceDate || null, em: acc.baseAt || 0, marco: (mkCurrent(acc) || {}).id || null, desfeito: acc.undoAt || 0 };
+  if (card && ['fatura', 'detalhe', 'importacao'].includes(code)) {
+    if (!b) return { amt: {}, cartao: card.id };
+    const f = f66Inv(card, b);
+    return { amt: code === 'detalhe' ? { diferenca: f.diferenca } : { total: f.total }, f };
+  }
+  if (code === 'antigas') { const l = limScan(card).review.map(x => ({ ym: x.ym, v: c68m(x.total) })); return { amt: { total: sum68(l) }, l: list68(l) }; }
+  if (card && ['sem-limite', 'excedido', 'limite-perto', 'sem-ref', 'ref-diferente', 'ref-antiga'].includes(code)) {
+    const r = lrRef(card.id), usado = c68m(cardUsed(card));
+    return { amt: { usado, limite: c68m(card.limit) }, ref: r ? { id: r.key, em: r.at, banco: r.lr57.bankC } : null };
+  }
+  if (code === 'repetida') { const o = b && possibleDupOf(a, b); return { amt: {}, par: [b, o].filter(Boolean).map(m => ({ ...f66Inv(card, m), linhas: lines67(a, m) })) }; }
+  if (code === 'caixa') {
+    const e = (state.paidAdj || {})[a], p = e && (e.q59 || e.ib58);
+    if (p) { const { name, ...r } = p; return { amt: { valor: p.cents ?? null }, p: r, decidida: !!(typeof fqSt !== 'undefined' && fqSt.dec[a.slice(4)]), parecidas: e.q59 ? ibSimilar(p).length : 0 }; }
+    const row = ibItems().find(x => x.data.includes(`"${a}"`));
+    return { amt: { valor: row ? c68m(row.value) : null } };
+  }
+  if (code === 'vencidas' || code === 'hoje') {
+    const l = cfAgenda(t)[code === 'hoje' ? 'today' : 'late'].map(e => ({ k: e.key, d: e.date, v: c68m(e.amount), conta: e.accountId || null }));
+    return { amt: { total: sum68(l) }, l: list68(l) };
+  }
+  if (code === 'trabalho-repetido') { const l = workDups().map(([e, x]) => ({ e: e.id, v: c68m(e.amount), d: e.date, t: x.id, tv: c68m(x.amount), td: x.date, conta: x.accountId })); return { amt: { total: sum68(l) }, l: list68(l) }; }
+  if (code === 'extrato-split') {
+    const g = mpOut().pending.find(x => x.key === a);
+    const l = g.txs.map(x => ({ id: x.id, d: x.date, v: c68m(-x.amount), conta: x.accountId }));
+    return { amt: { total: sum68(l) }, l: list68(l), partes: list68(g.legs.map(x => ({ w: x.w.id, d: x.w.date, dest: x.dest, v: x.c }))) };
+  }
+  if (code === 'importacao-andamento') {
+    const p = (typeof lt === 'object' && lt.p) || ui.pendingImport, res = p.res || {};
+    return { amt: { saldo: c68m(res.balance) }, tipo: p.type, alvo: p.cardId || p.accId || null, mes: p.ym || null,
+      linhas: f66Hash((res.txs || res.lines || []).map(x => [x.date, c68m(x.amount)])), respostas: (typeof lt === 'object' && lt.ans) || null };
+  }
+  return { amt: {} };
+}
+const F66_NOUN = { saldo: 'O saldo', fatura: 'O total da fatura', detalhe: 'A diferença da fatura', excedido: 'O limite usado', 'limite-perto': 'O limite usado', 'ref-diferente': 'O limite usado',
+  antigas: 'O total das faturas antigas', caixa: 'O valor da proposta', vencidas: 'O total vencido', hoje: 'O total de hoje', 'extrato-split': 'O total para conferir' };
+function f66Msg(now, before) {
+  if (!before) return 'Apareceu um risco novo. Revise antes de confirmar.';
+  const a = (before.facts || {}).amt || {}, b = (now.facts || {}).amt || {}, noun = F66_NOUN[f66Code(now.key)] || 'Um dos itens', k = Object.keys(b).find(n => a[n] !== b[n]);
+  return state.hidden || !k || a[k] == null || b[k] == null ? `${noun} mudou. Confira novamente.` : `${noun} mudou de ${money(a[k] / 100)} para ${money(b[k] / 100)}. Confira novamente.`;
+}
+// 6º campo do registro: o que foi aceito (a v67 lê só os cinco primeiros)
+const f66Check68 = x => [x.key, x.st, x.impact, x.day || null, x.st !== 'ok', ...(x.st !== 'ok' && x.impact !== 'nenhum' ? [{ v: 1, amounts: (x.facts || {}).amt || {}, revision: f66Hash(f66Sig(x)) }] : [])];
 function f66Acc(add, p, ym, t) {
   const a = p.x, data = `data-id="${esc(a.id)}"`, key = 'saldo/' + a.id;
   add(key, 'ok', 'nenhum', `${p.name}: saldo conferido`, 'mk', data);
@@ -159,17 +211,24 @@ const f66Active = (ym, ev = f66Events()) => ev.filter(e => e.kind !== 'undo' && 
 const f66Linked = (wid, ym, ev = f66Events()) => [...new Set(ev.map(e => e.ym))].find(m => m !== ym && (f66Active(m, ev) || {}).wd === wid) || null;
 const f66Cents = w => ({ from: w.from, date: w.date, total: Math.round(w.total * 100), to: Object.fromEntries(Object.entries(w.to || {}).map(([k, v]) => [k, Math.round(v * 100)])) });
 
-// Uma gravação só: se algo falhar, volta a cópia anterior inteira (inclusive o relógio da sincronização).
-function f66Commit(id, ym, wid, put) {
+// monta o registro no `state` atual, sem gravar
+function f66Record(id, ym, wid, put) {
   if ((state.paidAdj || {})['cl66:' + id]) return false;
-  const rows = f66Read(ym), backup = JSON.stringify(state);
+  const rows = f66Read(ym);
+  if (put) put();
+  state.paidAdj ||= {};
+  const ev = f66Events(), active = f66Active(ym, ev), w = wid && withdrawals().find(x => x.id === wid);
+  if (wid && !w) throw new Error('retirada ausente');
+  state.paidAdj['cl66:' + id] = { amt: 0, acc: null, at: 0, cl66: { v: 1, ym, ts: Date.now(), parent: active ? active.id : null, prev: f66Heads(ev).map(e => e.id),
+    wd: wid || null, res: w ? f66Cents(w) : null, checks: rows.map(x => f66Check68(x)), guard: f66Guard() } };
+  return true;
+}
+const f66UndoRec = e => ({ amt: 0, acc: null, at: 0, cl66: { v: 1, kind: 'undo', ref: e.id, ym: e.ym, ts: Date.now(), prev: [e.id] } });
+// Sem sincronização: uma gravação só; se algo falhar, volta a cópia anterior inteira (inclusive o relógio da sincronização).
+function f66Commit(id, ym, wid, put) {
+  const backup = JSON.stringify(state);
   try {
-    if (put) put();
-    state.paidAdj ||= {};
-    const ev = f66Events(), active = f66Active(ym, ev), w = wid && withdrawals().find(x => x.id === wid);
-    if (wid && !w) throw new Error('retirada ausente');
-    state.paidAdj['cl66:' + id] = { amt: 0, acc: null, at: 0, cl66: { v: 1, ym, ts: Date.now(), parent: active ? active.id : null, prev: f66Heads(ev).map(e => e.id),
-      wd: wid || null, res: w ? f66Cents(w) : null, checks: rows.map(x => [x.key, x.st, x.impact, x.day || null, x.st !== 'ok']), guard: f66Guard() } };
+    if (!f66Record(id, ym, wid, put)) return false;
     save();
     return true;
   } catch (e) {
@@ -177,6 +236,82 @@ function f66Commit(id, ym, wid, put) {
     toast('Não foi possível gravar. Nada foi alterado.'); return false;
   }
 }
+
+// ---------- v68: confirmação única entre aparelhos ----------
+// Com sincronização, o registro só existe depois que o servidor aceita a cópia candidata contra a versão que este
+// aparelho conferiu (a mesma condição updateTime do envio normal). A candidata nunca entra na junção automática.
+const OP68 = 'planner.op68'; // id opaco da tentativa sem resposta: repetir usa o mesmo, nunca um novo
+let busy68 = false;
+const sync68 = () => { const c = typeof syncCfg === 'function' && syncCfg(); return c && c.uid ? c : null; };
+const id68 = () => localStorage.getItem(OP68) || uid();
+const has68 = id => !!((state.paidAdj || {})['cl66:' + id] || (state.paidAdj || {})['w:' + id]);
+const off68 = () => { if (!sync68() || navigator.onLine) return false; toast(WAIT68); return true; }; // antes dos riscos: offline tem explicação própria
+const seen68 = () => f66Hash([f66Events().map(e => e.id), withdrawals().map(w => [w.id, f66Cents(w)]).sort()]);
+const WAIT68 = 'Conecte-se para conferir se o mês já foi fechado em outro aparelho. Sua divisão continua aqui.';
+const CHANGED68 = 'O mês mudou no outro aparelho. Confira antes de continuar.';
+function c68Build(build) { // cópia com o registro; síncrono: nenhum save ou redesenho vê a troca
+  const real = state; holdSave = true; state = JSON.parse(JSON.stringify(real));
+  try { if (build() === false) return null; trackTombs(real, state); return state; } finally { state = real; holdSave = false; }
+}
+// o: { id, seen, check(), build(), local(), done(), review() }
+function confirm68(o) {
+  if (sync68()) return remote68(o);
+  if ((!o.check || o.check()) && o.local()) o.done();
+}
+async function remote68(o) {
+  if (busy68) return;
+  busy68 = true;
+  const btns = [...document.querySelectorAll('#sheet-root .sheet button')].filter(b => !b.disabled);
+  btns.forEach(b => b.disabled = true);
+  const done = () => { localStorage.removeItem(OP68); o.done(); };
+  const stop = text => toast(text);
+  const review = () => { o.review(); toast(CHANGED68); };
+  const settle = async () => { for (let i = 0; i < 80 && sy.busy; i++) await new Promise(r => setTimeout(r, 250)); if (!sy.busy) await syncNow('fech'); return !sy.busy && !sy.err; };
+  try {
+    let c = sync68();
+    if (ui.gate || (typeof lk !== 'undefined' && lk.locked)) return;
+    if (c.expired) return stop('Sessão expirada: entre de novo para confirmar. Sua divisão continua aqui.');
+    if (!navigator.onLine) return stop(WAIT68);
+    if (localStorage.getItem(FORCE_KEY) === '1') return stop('O backup restaurado ainda está subindo. Sincronize antes de confirmar.');
+    const ok = await settle(); c = sync68();
+    if (!ok || !c || isDirty(c) || !c.metaTime) return stop(WAIT68);
+    if (has68(o.id)) return done(); // a tentativa anterior chegou ao servidor
+    if (seen68() !== o.seen) return review();
+    if (o.check && !o.check()) return;
+    sy.busy = true; clearTimeout(sy.timer); // segura o envio normal e o de fechar o app
+    const base = c.metaTime;
+    let r, cand, rev, sent = false;
+    try {
+      const meta = await pullRemote(c, Infinity);
+      if (meta && meta.time === c.metaTime && !(meta.app > APP_BUILD)) {
+        if (seen68() !== o.seen || (o.check && !o.check())) return;
+        cand = c68Build(o.build); if (!cand) return;
+        localStorage.setItem(OP68, o.id);
+        rev = meta.rev + 1; sent = true;
+        r = await pushRemote(c, rev, c.metaTime, false, cand);
+      }
+    } catch (e) {
+      console.warn('confirmação', e && e.name);
+      if (!sent) return stop(WAIT68);
+      sy.busy = false;
+      const read = await settle(); // conflito ou resposta perdida: relê e procura o mesmo id
+      if (read && has68(o.id)) return done();
+      // outro gravou primeiro: o servidor recusa pela condição de versão ou pelas regras (rev repetida)
+      if (read && (e.conflict || sync68().metaTime !== base)) { localStorage.removeItem(OP68); return review(); }
+      return stop('Ainda não foi possível verificar o registro. Confira antes de tentar de novo.');
+    } finally { sy.busy = false; }
+    if (!r) { await settle(); return review(); }
+    try { // alteração feita durante o envio é preservada e sobe depois
+      applyRemoteState(curSeq() === r.seq ? cand : mergeStates(state, cand));
+      updCfg(x => { x.rev = rev; x.metaTime = r.time; x.sentSeq = Math.max(x.sentSeq || 0, r.seq); x.lastOk = x.lastPushAt = new Date().toISOString(); x.lastErr = ''; });
+    } catch (e) { console.warn('confirmação local', e && e.name); return stop('Registro confirmado na nuvem. Este aparelho vai baixar na próxima sincronização.'); }
+    done();
+  } finally {
+    busy68 = false; btns.forEach(b => b.disabled = false);
+    paintSync(); if (sync68() && isDirty(sync68())) scheduleSync(600);
+  }
+}
+
 // Desfazer: só a última ação de fechamento, uma vez, e só se nada mudou. Nunca apaga a retirada.
 function f66Blocks(e) {
   const ev = f66Events(), heads = f66Heads(ev);
@@ -188,7 +323,7 @@ function f66Undo(id) {
   const e = f66Events().find(x => x.id === id); if (!e || f66Blocks(e).length) return false;
   const backup = JSON.stringify(state);
   try {
-    state.paidAdj['cl66:u-' + id] = { amt: 0, acc: null, at: 0, cl66: { v: 1, kind: 'undo', ref: id, ym: e.ym, ts: Date.now(), prev: [id] } };
+    state.paidAdj['cl66:u-' + id] = f66UndoRec(e);
     save(); return true;
   } catch (err) { console.warn('fechamento desfazer', err && err.name); state = JSON.parse(backup); toast('Não foi possível gravar. Nada foi alterado.'); return false; }
 }
@@ -214,7 +349,7 @@ function f66MpHtml(ym) {
   try {
     const m = mpMonth(ym), kv = (k, v) => `<div class="kv"><span class="grow">${k}</span><b>${v}</b></div>`;
     return card(`<p class="strong mt-0">Mercado Pago · trabalho</p>${mps.map(a => kv(mps.length > 1 ? esc(f66Who('acc', a)) : 'Saldo hoje', a.noBase ? 'Não informado' : money(accBal(a)))).join('')}
-      ${kv('Entradas de trabalho no mês', money(m.work))}${kv('Rendimentos confirmados', money(m.yld))}${kv('Retirado no mês', money(m.out))}`);
+      ${kv('Entradas de trabalho no mês', money(m.work))}${kv('Rendimentos confirmados', money(m.yld))}${kv(mw68Label(m, 'no mês'), money(m.out))}`);
   } catch (e) { return card('<p class="note mt-0">Não foi possível ler o Mercado Pago.</p>'); }
 }
 function sheetFech(ym = f66.ym || ymOf(todayStr())) {
@@ -222,7 +357,9 @@ function sheetFech(ym = f66.ym || ymOf(todayStr())) {
   f66.ym = ym; f66.away = null; f66.ctx = null; f66Back(false);
   const cur = ymOf(todayStr()), rows = f66Read(ym), risk = f66Risks(rows), org = rows.filter(x => x.st !== 'ok' && x.impact === 'nenhum'), done = rows.filter(x => x.st === 'ok');
   const ev = f66Events(), active = f66Active(ym, ev), name = f66MonthName(ym);
-  f66.opId = uid(); f66.shown = {};
+  f66.risks = new Map(risk.map(x => [x.key, x]));
+  if (has68(localStorage.getItem(OP68))) localStorage.removeItem(OP68);
+  f66.opId = id68(); f66.seen = seen68(); f66.shown = {};
   const okRisk = risk.every(x => f66.accepted.has(f66Sig(x)));
   const mps = new Set(mpAccs().map(a => a.id)), dests = state.accounts.filter(a => a.bank !== 'mercadopago');
   const wds = withdrawals().filter(w => mps.has(w.from) && (ymOf(w.date) === ym || ymOf(w.date) === ymAdd(ym, 1) || (active && active.wd === w.id)));
@@ -233,6 +370,7 @@ function sheetFech(ym = f66.ym || ymOf(todayStr())) {
     <div class="monthnav month-pill"><button type="button" class="icon-btn" data-action="f66-ym" data-ym="${ymAdd(ym, -1)}" aria-label="Mês anterior">${ic('left')}</button><h2>${monthYear(ym)}</h2><button type="button" class="icon-btn" data-action="f66-ym" data-ym="${ymAdd(ym, 1)}" aria-label="Próximo mês" ${ym >= cur ? 'disabled' : ''}>${ic('right')}</button></div>
     <p class="sheet-hint">Referência de ${name} · saldos de hoje${ym === cur ? ' · mês até hoje' : ''}. O Planner não consulta o banco.</p>
     ${f66Btn(state.hidden ? 'Mostrar valores' : 'Ocultar valores', 'f66-eye', '', 'ghost')}
+    ${sync68() ? '' : '<p class="note">Sem sincronização: o Planner não confere se o mês foi fechado em outro aparelho.</p>'}
     ${status}${f66Heads(ev).length > 1 ? '<p class="alert-strip warn">O fechamento foi revisado em outro aparelho. Confira a lista antes de fechar de novo.</p>' : ''}
     ${f66MpHtml(ym)}
     ${group('Pode mudar seus números', risk)}${group('Para organizar', org)}
@@ -248,16 +386,33 @@ function sheetFech(ym = f66.ym || ymOf(todayStr())) {
     ${f66Btn('Fechar sem retirada', 'f66-none')}
     ${ev.length ? f66Btn('Histórico de fechamentos', 'f66-hist', '', 'ghost') : ''}`);
 }
-function f66RiskOk() { // relê tudo na hora de confirmar: risco que não estava aceito impede a gravação
-  if (f66Risks(f66Read(f66.ym)).every(x => f66.accepted.has(f66Sig(x)))) return true;
-  const had = f66.accepted.size; sheetFech(); toast(had ? 'Apareceu um risco novo. Revise antes de confirmar.' : 'Marque que entendeu os riscos para continuar.'); return false;
+function f66RiskOk() { // relê tudo na hora de confirmar: o que não foi aceito como está agora impede a gravação
+  const risk = f66Risks(f66Read(f66.ym));
+  if (risk.some(x => x.blocked)) { sheetFech(); toast('Não consegui conferir um dos riscos. Nada foi gravado.'); return false; }
+  const bad = risk.filter(x => !f66.accepted.has(f66Sig(x)));
+  if (!bad.length) return true;
+  const had = f66.accepted.size, before = f66.risks && f66.risks.get(bad[0].key);
+  sheetFech(); toast(had ? f66Msg(bad[0], before) : 'Marque que entendeu os riscos para continuar.'); return false;
+}
+function f66Accept(on) { // o aceite vale para o que está desenhado; se algo mudou, redesenha antes
+  if (!on) return void (f66.accepted = new Set());
+  const now = f66Risks(f66Read(f66.ym)), shown = f66.risks || new Map();
+  const diff = now.filter(x => !shown.has(x.key) || f66Sig(shown.get(x.key)) !== f66Sig(x));
+  f66.accepted = new Set(now.filter(x => !diff.includes(x)).map(f66Sig));
+  if (diff.length) { const before = shown.get(diff[0].key); sheetFech(); toast(f66Msg(diff[0], before)); }
 }
 function f66Done(id) {
   const e = f66Events().find(x => x.id === id); if (!e) return;
+  f66.accepted = new Set(); // concluído: o aceite não vale para a próxima revisão
   openSheet(`${sheetHead(`${cap(f66MonthName(e.ym))} fechado${f66Accepted(e) ? ' com pendências aceitas' : ''}`)}
     <p role="status">${f66WdState(e)}. Registro guardado; o dinheiro continua no banco como você o deixou.</p>
     ${e.wd ? f66Btn('Ver a retirada', 'wd-edit', `data-id="${esc(e.wd)}"`) : ''}${f66Btn('Histórico de fechamentos', 'f66-hist')}${f66Btn('Concluir', 'close-sheet', '', 'primary')}`);
   render(); // a folha fica aberta, o fundo já mostra o resultado
+}
+const F66_AMT = { saldo: 'saldo', total: 'total', diferenca: 'diferença', usado: 'usado', limite: 'limite', valor: 'valor' };
+function f66Amounts(ev68) {
+  if (!ev68) return ' · Valor não registrado nesta revisão';
+  return Object.entries(ev68.amounts || {}).filter(([, v]) => v != null).map(([k, v]) => ` · ${F66_AMT[k] || k} ${money(v / 100)}`).join('');
 }
 function sheetFechHist() {
   f66Back(false); f66.away = null;
@@ -269,7 +424,7 @@ function sheetFechHist() {
       const n = closes.filter(x => x.ym === e.ym && x.ts <= e.ts).length, res = e.res;
       return card(`<p class="strong mt-0">${cap(f66MonthName(e.ym))} · revisão ${n}</p><p class="note mt-0">Fechado em ${when(e.ts)}${f66Accepted(e) ? ' · com pendências aceitas' : ''}${undone ? ` · desfeito em ${when(undone.ts)}` : ''}</p>
         <p>${f66WdState(e)}${res ? `: ${f66Br(res.date)} · planejado ${money(res.total / 100)} · distribuído ${money(Object.values(res.to).reduce((s, v) => s + v, 0) / 100)}` : ''}</p>
-        <details><summary>O que foi visto</summary><ul class="f66-list">${(e.checks || []).map(([key, st, impact, day, acc]) => `<li class="f66-item ${st}"><p><span class="f66-st">${F66_ST[st] || ''}</span> ${f66Label(key)}${day ? ` · ${f66Br(day)}` : ''}${acc ? ' · deixado para depois' : ''}</p></li>`).join('')}</ul></details>
+        <details><summary>O que foi visto</summary><ul class="f66-list">${(e.checks || []).map(([key, st, impact, day, acc, ev68]) => `<li class="f66-item ${st}"><p><span class="f66-st">${F66_ST[st] || ''}</span> ${f66Label(key)}${day ? ` · ${f66Br(day)}` : ''}${acc ? ' · deixado para depois' : ''}${acc && impact !== 'nenhum' ? f66Amounts(ev68) : ''}</p></li>`).join('')}</ul></details>
         ${!last ? '' : !blocks.length ? `<p class="note">O mês será reaberto. A retirada registrada continuará nas contas.</p>${f66Btn('Desfazer fechamento', 'f66-undo', `data-id="${esc(e.id)}"`, 'danger')}`
           : `<p class="note">Não dá para desfazer: ${blocks.map(k => `${F66_DOMAIN[k].toLowerCase()} mudou`).join(', ')} depois do fechamento.</p>${f66Btn('Revisar novamente', 'f66-open', `data-ym="${e.ym}"`)}`}`);
     }).join('') : '<p>Nenhum fechamento registrado nesta cópia.</p>'}
@@ -316,7 +471,7 @@ function f66Paint() {
   const p = f66Preview(r), cell = v => v === null ? 'Não informado' : money(v / 100), tot = v => v === null ? 'Incompleto' : money(v / 100);
   const line = (k, a, b, fmt) => `<tr><th scope="row">${k}</th><td>${fmt(a)}</td><td><b>${fmt(b)}</b></td></tr>`;
   const mismatch = p.all[0] !== null && p.all[0] !== p.all[1], negative = state.accounts.some((a, i) => a.id === r.d.from && p.after[i] !== null && p.after[i] < 0);
-  const inTx = f66SplitInTx(r.d.from, r.d.date, Object.values(r.to)) || state.tx.some(t => t.accountId === r.d.from && t.own && t.amount < 0 && Math.abs(toDate(t.date) - toDate(r.d.date)) <= 3 * 864e5);
+  const inTx = state.tx.some(t => t.accountId === r.d.from && t.own && t.amount < 0 && Math.abs(toDate(t.date) - toDate(r.d.date)) <= 3 * 864e5);
   box.innerHTML = `<div class="pay-prev" role="status"><table class="f66-tbl"><thead><tr><th scope="col">Conta</th><th scope="col">Antes</th><th scope="col">Depois</th></tr></thead><tbody>
     ${state.accounts.map((a, i) => line(esc(a.name), p.before[i], p.after[i], cell)).join('')}
     ${line('Total pessoal', ...p.personal, tot)}${line('Total geral', ...p.all, tot)}</tbody></table>
@@ -330,24 +485,30 @@ function f66Submit(f) {
   const r = f66Check(f); if (r.err) return toast(r.err);
   if (!f.elements.done66.checked) return toast('Confirme que a transferência já foi feita no banco.');
   f66.draft = { ym: ctx.ym, d: r.d };
-  if (!f66RiskOk()) return;
+  if (off68() || !f66RiskOk()) return;
   const mps = new Set(mpAccs().map(a => a.id));
   const same = withdrawals().filter(w => mps.has(w.from) && ymOf(w.date) === ymOf(r.d.date));
   if (same.length && !confirm('Já há retirada registrada neste mês. Esta é outra transferência, feita no banco?')) return;
   if (ymOf(r.d.date) !== ctx.ym && !confirm(`A data da transferência é de outro mês. Vincular mesmo assim ao fechamento de ${f66MonthName(ctx.ym)}?`)) return;
-  f66.ctx = null; // um toque só
-  if (f66Commit(ctx.id, ctx.ym, ctx.id, () => putWithdrawal(ctx.id, r.d.from, r.d.date, r.total, r.to, r.d))) { f66.draft = null; toast('Retirada registrada e mês fechado'); f66Done(ctx.id); }
-  else f66.ctx = ctx;
+  const put = () => putWithdrawal(ctx.id, r.d.from, r.d.date, r.total, r.to, r.d);
+  return confirm68({ id: ctx.id, seen: f66.seen, check: f66RiskOk,
+    build: () => f66Record(ctx.id, ctx.ym, ctx.id, put), local: () => f66Commit(ctx.id, ctx.ym, ctx.id, put),
+    done: () => { f66.ctx = null; f66.draft = null; render(); toast('Retirada registrada e mês fechado'); f66Done(ctx.id); },
+    review: () => sheetFech(ctx.ym) });
 }
 function f66Link(wid) {
-  if (!f66RiskOk()) return;
+  if (off68() || !f66RiskOk()) return;
   const w = withdrawals().find(x => x.id === wid);
   if (!w || f66.shown[wid] !== f66Hash(f66Cents(w))) { sheetFech(); return toast('A retirada mudou. Confira de novo.'); }
   const other = f66Linked(wid, f66.ym);
   if (other) return toast(`Essa retirada já está no fechamento de ${f66MonthName(other)}. Desfaça aquele antes.`);
   if (ymOf(w.date) !== f66.ym && !confirm(`Essa retirada é de outro mês. Vincular ao fechamento de ${f66MonthName(f66.ym)}?`)) return;
-  const id = f66.opId;
-  if (f66Commit(id, f66.ym, wid)) { toast('Mês fechado'); f66Done(id); }
+  f66Close(wid);
+}
+function f66Close(wid) { // fechar sem criar retirada (com ou sem vínculo)
+  const id = f66.opId, ym = f66.ym;
+  return confirm68({ id, seen: f66.seen, check: f66RiskOk, build: () => f66Record(id, ym, wid), local: () => f66Commit(id, ym, wid),
+    done: () => { toast('Mês fechado'); f66Done(id); }, review: () => sheetFech(ym) });
 }
 
 // ---------- Entradas, ida e volta ----------
@@ -375,7 +536,7 @@ document.addEventListener('click', e => {
   f66.away = { key: li && li.dataset.key, scroll: sheet ? sheet.scrollTop : 0 };
 }, true);
 document.addEventListener('change', e => {
-  if (e.target.id === 'f66-risk') f66.accepted = e.target.checked ? new Set(f66Risks(f66Read(f66.ym)).map(f66Sig)) : new Set();
+  if (e.target.id === 'f66-risk') f66Accept(e.target.checked);
   else if (e.target.closest('#wd-form')) f66Paint();
 });
 document.addEventListener('input', e => { if (e.target.closest('#wd-form')) f66Paint(); });
@@ -394,13 +555,15 @@ document.addEventListener('click', e => {
   else if (a === 'f66-eye') { state.hidden = !state.hidden; save(); render(); const s = $('#sheet-root .sheet'), y = s ? s.scrollTop : 0; sheetFech(); $('#sheet-root .sheet').scrollTop = y; }
   else if (a === 'f66-eye-wd') { state.hidden = false; save(); render(); f66Paint(); }
   else if (a === 'f66-new') f66NewWd();
-  else if (a === 'f66-none') { if (!f66RiskOk()) return; const id = f66.opId; if (f66Commit(id, f66.ym, null)) { toast('Mês fechado'); f66Done(id); } }
+  else if (a === 'f66-none') { if (!off68() && f66RiskOk()) f66Close(null); }
   else if (a === 'f66-link') f66Link(b.dataset.id);
   else if (a === 'f66-hist') sheetFechHist();
   else if (a === 'f66-undo') {
     if (!confirm('Desfazer este fechamento? O mês será reaberto. A retirada registrada continuará nas contas.')) return;
-    if (f66Undo(b.dataset.id)) { toast('Fechamento desfeito. A retirada continua nas contas.'); render(); }
-    sheetFechHist();
+    const e2 = f66Events().find(x => x.id === b.dataset.id); if (!e2) return sheetFechHist();
+    const id = 'u-' + e2.id;
+    confirm68({ id, seen: seen68(), build: () => { if (f66Blocks(e2).length) return false; state.paidAdj['cl66:' + id] = f66UndoRec(e2); },
+      local: () => f66Undo(e2.id), done: () => { toast('Fechamento desfeito. A retirada continua nas contas.'); render(); sheetFechHist(); }, review: sheetFechHist });
   }
 });
 // telas que carregaram antes deste arquivo ganham os atalhos

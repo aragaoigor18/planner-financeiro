@@ -173,8 +173,10 @@ const fqKeys = () => Object.entries(state.paidAdj || {}).filter(([k, x]) => k.st
 const fqRec = key => ((state.paidAdj || {})[key] || {}).q59;
 const fqUser = c => `${fqRootUrl(c.projectId)}/users/${c.uid}`;
 // A chave privada vai para o sync (cifrado), nunca para o arquivo de backup; ao restaurar, ficam as do aparelho.
-const fqBackupState = s => ({ ...s, paidAdj: Object.fromEntries(Object.entries(s.paidAdj || {}).filter(([k]) => !k.startsWith('k59:'))) });
-const fqKeepKeys = next => { for (const [k, x] of Object.entries(state.paidAdj || {})) if (k.startsWith('k59:')) (next.paidAdj ||= {})[k] = x; return next; };
+// cópia sem material privado: nem a chave nem a lápide dela (vale para o arquivo gerado e para o arquivo recebido)
+const fqBackupState = s => ({ ...s, paidAdj: Object.fromEntries(Object.entries(s.paidAdj || {}).filter(([k, x]) => !k.startsWith('k59:') && !(x && x.k59))),
+  ...(s.tomb ? { tomb: Object.fromEntries(Object.entries(s.tomb).filter(([k]) => !k.startsWith('paidAdj|k59:'))) } : {}) });
+const fqKeepKeys = next => { for (const [k, x] of Object.entries(state.paidAdj || {})) if (k.startsWith('k59:')) { (next.paidAdj ||= {})[k] = x; if (next.tomb) delete next.tomb['paidAdj|' + k]; } return next; };
 
 async function fqNewKey(c) {
   const pair = await crypto.subtle.generateKey(fqEC, true, ['deriveBits']);
@@ -389,7 +391,7 @@ async function fqImport(manual) {
   finally { fqSt.busy = false; if ((ui.tab === 'home' || ui.tab === 'inbox') && !ui.gate && !lk.locked && !document.querySelector('#sheet-root .sheet')) render(); }
   if (manual) toast(fqSt.err ? 'Fila: ' + fqSt.err : 'Fila em dia');
 }
-function fqSoon(ms = 1500) { clearTimeout(fqSt.timer); fqSt.timer = setTimeout(() => fqImport().catch(e => console.warn('fila', e)), ms); }
+function fqSoon(ms = 1500) { clearTimeout(fqSt.timer); fqSt.timer = setTimeout(() => fqImport().catch(e => console.warn('fila', e && e.message)), ms); }
 
 // ---------- Telas ----------
 function fqRows(add) {
@@ -409,6 +411,8 @@ async function sheetFila() {
   if (!c || !c.uid) return openSheet(`${sheetHead('Fila WhatsApp')}<p class="sheet-hint">Entre na conta de sincronização para usar a fila.</p>`);
   const key = fqKeys()[0];
   openSheet(`${sheetHead('Fila WhatsApp')}<div id="fq-box">
+    <p class="strong" id="fq-state" role="status">Conferindo o WhatsApp…</p>
+    ${fqSt.bad.length ? '<p class="alert-strip warn">Há mensagens da configuração anterior que não conseguimos abrir. Elas não são apagadas sozinhas.</p>' : ''}
     ${!key ? `<p class="sheet-hint">Uma conta separada poderá só enviar propostas. Ela não lê seus dados. Primeiro gere a chave deste Planner.</p><button type="button" class="btn primary block" data-action="fq-key">Gerar chave</button>`
       : `<p class="sheet-hint">Código de destino (não é senha). Copie para a página de envio do Muse.</p>
     <label class="field"><span>Código de destino</span><input id="fq-code" readonly value="p59.${esc(c.uid)}.${esc(key.pub)}"></label>
@@ -420,10 +424,19 @@ async function sheetFila() {
     <button type="button" class="btn outline block mt-2" data-action="fq-pull">Buscar propostas agora</button>
     <button type="button" class="btn ghost block mt-2" data-action="fq-key">Trocar a chave</button>`}
   </div>`);
-  if (!key) return;
-  let text;
+  const say = t => { const el = $('#fq-state'); if (el) el.textContent = t; };
+  let text, cfg;
   try {
-    const cfg = await fqGetCfg(c);
+    cfg = await fqGetCfg(c);
+    say(!key ? (cfg ? 'Sincronize para recuperar o WhatsApp. Se já sincronizou, é preciso reativar.' : 'Reativação necessária')
+      : !cfg || !cfg.enabled ? 'Reativação necessária' : fqKeys().some(k => k.kid === cfg.kid) ? 'WhatsApp pronto neste aparelho' : 'Sincronize para recuperar o WhatsApp');
+  } catch (e) {
+    say('WhatsApp indisponível agora. Confira a internet.');
+    const el = $('#fq-state'); if (el && e.status !== 403) el.insertAdjacentHTML('afterend', '<button type="button" class="btn outline block" data-action="fq-open">Tentar novamente</button>');
+  }
+  if (!key) return;
+  try {
+    cfg = await fqGetCfg(c);
     text = !cfg ? 'Fila nunca ativada.' : cfg.enabled ? (cfg.kid === key.kid ? 'Fila ativa.' : 'Fila ativa com chave antiga: toque em "Ativar".') : 'Fila desativada.';
     const i = $('#fq-uid'); if (i && cfg && !i.value) i.value = cfg.senderUid || '';
   } catch (e) { text = e.status === 403 ? 'As regras novas do Firebase ainda não foram publicadas.' : 'Não consegui consultar o servidor.'; }
@@ -441,6 +454,7 @@ async function fqAction(a, ds) {
   }
   if (a === 'fq-key') {
     if (fqKeys().length && !confirm('Trocar a chave? O código de destino muda e a página de envio precisa do novo.')) return;
+    if (!fqKeys().length && await fqGetCfg(c).catch(() => null) && !confirm('Já existe uma configuração anterior do WhatsApp. Sincronize antes para recuperá-la. Gerar uma nova chave não abre as mensagens antigas. Gerar mesmo assim?')) return;
     const before = fqKeys().length ? await fqGetCfg(c).catch(() => null) : null;
     await fqNewKey(c);
     if (before && before.enabled) await fqSetCfg(c, before.senderUid, false); // só volta com "Ativar"

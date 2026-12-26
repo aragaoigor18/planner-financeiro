@@ -552,19 +552,76 @@ const isYieldTx = t => t.type === 'rendimento' || t.category === 'rendimento';
 const yieldMarks = () => { const ids = new Set(mpAccs().map(a => a.id)); return mkList().filter(m => ids.has(m.acc) && m.mk.yield56); };
 const yieldLive = m => !m.mk.undoAt && !m.mk.yield56.revokedAt;
 const yieldMonth = ym => yieldMarks().filter(m => yieldLive(m) && ymOf(m.mk.yield56.date) === ym).reduce((s, m) => s + m.mk.yield56.cents, 0) / 100;
+// ----- v68: "Retirado" concilia retirada e extrato um para um. Só lê: saldo, renda e tx.matched não mudam -----
+const c68 = v => Math.round(v * 100);
+const mw68Stamp = (t, w) => hashStr(JSON.stringify([t.accountId, t.date, c68(t.amount), w && [w.from, w.date, c68(w.amount), Object.entries(w.to || {}).map(([a, v]) => [a, c68(v)]).sort()]]));
+function mpOut() {
+  const ids = new Set(mpAccs().map(a => a.id)), A = state.paidAdj || {}, out = {}, legs = [], broken = [], pairs = [], solo = [], pending = [];
+  const add = (date, cents) => { out[ymOf(date)] = (out[ymOf(date)] || 0) + cents; };
+  const ws = withdrawals().filter(w => ids.has(w.from));
+  for (const w of ws) {
+    add(w.date, c68(w.amount));
+    const parts = Object.entries(w.to || {}).filter(([, v]) => c68(v) > 0);
+    if (!parts.length || parts.reduce((s, [, v]) => s + c68(v), 0) !== c68(w.amount)) broken.push(w); // divisão incompleta: não inventa parcela
+    else if (parts.length > 1) for (const [dest, v] of parts) legs.push({ w, dest, c: c68(v) });
+    legs.push({ w, dest: null, c: c68(w.amount) }); // a linha do total ocupa a retirada inteira
+  }
+  const cand = t => legs.filter(x => x.w.from === t.accountId && x.c === -c68(t.amount) && Math.abs(toDate(x.w.date) - toDate(t.date)) <= 3 * 864e5);
+  const lines = state.tx.filter(t => ids.has(t.accountId) && t.own && t.amount < 0).sort((a, b) => a.date.localeCompare(b.date) || String(a.id).localeCompare(String(b.id)));
+  const picked = [], open = [];
+  for (const t of lines) {
+    const d = (A['mw68:' + t.id] || {}).mw68;
+    if (d && d.action === 'other' && d.stamp === mw68Stamp(t)) { add(t.date, -c68(t.amount)); solo.push({ t, decided: true }); continue; }
+    const leg = d && d.action !== 'other' && cand(t).find(x => x.w.id === d.wdId && x.dest === d.dest && d.stamp === mw68Stamp(t, x.w));
+    if (leg) picked.push({ t, leg }); else open.push(t);
+  }
+  // duas decisões incompatíveis (dois aparelhos) não valem em dobro: as duas voltam para revisão
+  const clash = (a, b) => a.leg === b.leg || (a.leg.w.id === b.leg.w.id && (a.leg.dest === null || b.leg.dest === null));
+  const taken = new Set(), full = new Set(), partial = new Set();
+  for (const p of picked) {
+    if (picked.some(o => o !== p && clash(o, p))) { open.push(p.t); continue; }
+    taken.add(p.leg); (p.leg.dest === null ? full : partial).add(p.leg.w.id);
+    pairs.push({ t: p.t, w: p.leg.w, dest: p.leg.dest, explicit: true });
+  }
+  const free = x => !taken.has(x) && !full.has(x.w.id) && (x.dest !== null || !partial.has(x.w.id));
+  let groups = [];
+  for (const t of open) {
+    const cs = cand(t).filter(free);
+    if (!cs.length) { add(t.date, -c68(t.amount)); solo.push({ t }); continue; }
+    const g = { ts: [t], cs: new Set(cs), ids: new Set(cs.map(x => x.w.id)) };
+    for (const o of groups.filter(o => [...g.ids].some(id => o.ids.has(id)))) {
+      o.ts.forEach(x => g.ts.push(x)); o.cs.forEach(x => g.cs.add(x)); o.ids.forEach(x => g.ids.add(x)); groups = groups.filter(y => y !== o);
+    }
+    groups.push(g);
+  }
+  for (const g of groups) {
+    const cs = [...g.cs], w = cs[0].w, need = {};
+    for (const t of g.ts) need[-c68(t.amount)] = (need[-c68(t.amount)] || 0) + 1;
+    const split = cs.some(x => x.dest !== null), whole = split && need[c68(w.amount)], some = Object.keys(need).some(v => +v !== c68(w.amount));
+    if (g.ids.size === 1 && !(whole && some) && Object.entries(need).every(([v, n]) => cs.filter(x => x.c === +v).length >= n)) {
+      for (const t of g.ts) { const same = cs.filter(x => x.c === -c68(t.amount)); pairs.push({ t, w, dest: same.length === 1 ? same[0].dest : undefined }); }
+    } else pending.push({ key: [...g.ids].sort().join('+'), txs: g.ts, legs: cs, months: [...new Set([...g.ts.map(t => ymOf(t.date)), ...cs.map(x => ymOf(x.w.date))])] });
+  }
+  return { out, pairs, solo, pending, broken, covered: new Set(pairs.map(p => p.t.id)) };
+}
+// decisão do indicador: registro próprio, valor 0 (não mexe em saldo). Sem ação = apaga a decisão.
+function mw68Set(txId, action, wdId = null, dest = null) {
+  const A = state.paidAdj ||= {}, t = state.tx.find(x => x.id === txId), w = wdId ? withdrawals().find(x => x.id === wdId) : null;
+  if (!t || (wdId && !w)) return false;
+  if (!action) delete A['mw68:' + txId];
+  else A['mw68:' + txId] = { amt: 0, acc: null, at: 0, mw68: { v: 1, txId, action, wdId, dest, stamp: mw68Stamp(t, w), ts: Date.now() } };
+  return true;
+}
 function mpMonth(ym) {
-  const ids = new Set(mpAccs().map(a => a.id)), A = state.paidAdj || {};
-  let work = 0, out = 0;
+  const ids = new Set(mpAccs().map(a => a.id));
+  let work = 0;
   for (const t of state.tx) if (ids.has(t.accountId) && ymOf(t.date) === ym && t.amount > 0 && !t.own && !isYieldTx(t)) work += t.amount; // extrato: entradas, sem transferências entre suas contas
   for (const e of eventsOf(ym)) if (e.kind === 'income' && e.paid && ids.has(e.accountId) && !state.tx.some(t => t.matched === e.key) && !workDupTx(e)) work += e.amount; // receitas recebidas nessa conta (não conciliadas; com provável par no extrato, conta só o extrato)
-  const wds = withdrawals().filter(w => ids.has(w.from) && ymOf(w.date) === ym), pool = [...wds];
-  out = wds.reduce((s, w) => s + w.amount, 0);
-  for (const t of state.tx) if (ids.has(t.accountId) && ymOf(t.date) === ym && t.amount < 0 && t.own) { // transferência só vista no extrato
-    const i = pool.findIndex(w => Math.abs(w.amount + t.amount) < 0.01 && Math.abs(toDate(w.date) - toDate(t.date)) <= 3 * 864e5);
-    if (i >= 0) pool.splice(i, 1); else out -= t.amount;
-  }
-  return { work: round2(work), out: round2(out), yld: yieldMonth(ym), wds };
+  const p = mpOut(), wds = withdrawals().filter(w => ids.has(w.from) && ymOf(w.date) === ym);
+  const check = p.pending.some(g => g.months.includes(ym)) || p.broken.some(w => ymOf(w.date) === ym);
+  return { work: round2(work), out: (p.out[ym] || 0) / 100, check, yld: yieldMonth(ym), wds };
 }
+const mw68Label = (m, when) => m.check ? 'Retirado provisório · há transferências para conferir' : `Retirado ${when}`;
 function mpCardHtml() {
   const mps = mpAccs(); if (!mps.length) return '';
   const ym = ymOf(todayStr()), m = mpMonth(ym);
@@ -572,7 +629,7 @@ function mpCardHtml() {
     ${mps.map(a => `<div class="kv"><span class="grow">Saldo${mps.length > 1 ? ' · ' + esc(a.name) : ''}</span><b>${a.noBase ? `<button class="more" data-action="edit-acc" data-id="${a.id}">Saldo não informado · informar</button>` : money(accBal(a))}</b></div>`).join('')}
     ${workDups().length ? `<button class="alert-strip warn mt-2" data-action="wk-dups">${ic('warn')}<span class="grow"><b>${workDups().length} entrada${workDups().length > 1 ? 's' : ''}</b> pode${workDups().length > 1 ? 'm' : ''} estar também no extrato · revisar</span>${ic('right', 'chev')}</button>` : ''}
     ${linkRow('', `Entradas de trabalho em ${monthLabel(ym)}`, money(m.work), 'wk-list')}
-    ${linkRow('', `Retirado em ${monthLabel(ym)}`, money(m.out), 'wd-list')}
+    ${linkRow('', mw68Label(m, `em ${monthLabel(ym)}`), money(m.out), 'wd-list')}
     ${linkRow('', `Rendimentos em ${monthLabel(ym)}`, money(m.yld), 'yl-list')}
     <div class="btns"><button class="btn primary" data-action="wk-new">+ Entrada</button><button class="btn outline" data-action="wd-new">Registrar retirada</button></div>
     ${typeof f66Row === 'function' ? f66Row() : ''}`);
@@ -595,16 +652,45 @@ function yieldRevoke(id) { // tira só a classificação: saldo e conferência f
   state.paidAdj['m:' + id] = { amt: 0, acc: m.acc, at: m.at, mk: { ...m.mk, yield56: { ...m.mk.yield56, revokedAt: Date.now() } } };
   return true;
 }
-function sheetWdList() {
-  const ws = withdrawals().slice(0, 24);
-  const dest = w => Object.entries(w.to || {}).map(([a, v]) => `${esc(accName(a) || 'conta')} ${money(v)}`).join(' · ');
+function sheetWdList(ym) {
+  ym = ym || ui.wdYm || ymOf(todayStr()); ui.wdYm = ym;
+  const p = mpOut(), m = mpMonth(ym), br = d => shortDate(d);
+  const who = id => state.hidden ? `Conta ${state.accounts.findIndex(a => a.id === id) + 1}` : esc(accName(id) || 'conta');
+  const dest = w => Object.entries(w.to || {}).map(([a, v]) => `${who(a)} ${money(v)}`).join(' · ');
+  const line = t => `${br(t.date)} · ${money(Math.abs(t.amount))}${state.hidden ? '' : ` · ${esc(ibText(t.name || t.label || 'Transferência'))}`}`;
+  const btn = (label, t, action, w = '', d = '') => `<button type="button" class="btn outline block mt-2" data-action="mw68" data-tx="${esc(t.id)}" data-do="${action}" data-wd="${esc(w)}" data-dest="${esc(d || '')}">${label}</button>`;
+  const inM = d => ymOf(d) === ym;
+  const pend = p.pending.filter(g => g.months.includes(ym)).map(g => card(`<p class="strong mt-0">Para conferir</p>
+    <p class="note mt-0">${[...new Set(g.legs.map(x => x.w))].map(w => `Retirada de ${br(w.date)} · ${money(w.amount)} (${dest(w)})`).join('<br>')}</p>
+    ${g.txs.map(t => `<p class="strong">Extrato: ${line(t)}</p>${g.legs.filter(x => x.c === -c68(t.amount) && x.w.from === t.accountId).map(x => x.dest === null
+      ? btn(`É a retirada de ${br(x.w.date)} inteira`, t, 'full', x.w.id) : btn(`Faz parte da retirada de ${br(x.w.date)} (${who(x.dest)})`, t, 'part', x.w.id, x.dest)).join('')}${btn('É outra transferência', t, 'other')}`).join('')}
+    <p class="note">Sem resposta, estas linhas ficam fora do total até você decidir.</p>`)).join('');
+  const linked = p.pairs.filter(x => inM(x.t.date) || inM(x.w.date));
+  const only = p.solo.filter(x => inM(x.t.date));
   openSheet(`${sheetHead('Retiradas de salário')}
     <p class="sheet-hint">Transferências do Mercado Pago para suas contas pessoais. Não contam como receita nem despesa: o total das suas contas não muda.</p>
-    ${ws.length ? ws.map(w => `<button class="item" data-action="wd-edit" data-id="${w.id}"><div class="ic">${ic('repeat')}</div>
-      <div class="grow"><div class="t">${shortDate(w.date)} · ${money(w.amount)}</div><div class="s">${dest(w)}${w.total > w.amount + 0.005 ? ` · ${money(round2(w.total - w.amount))} ficou no Mercado Pago` : ''}</div></div>${ic('right', 'chev')}</button>`).join('')
-      : emptyState('repeat', 'Nenhuma retirada registrada', 'Quando transferir do Mercado Pago para o Itaú ou o Santander, registre aqui.', '<button class="btn primary" data-action="wd-new">Registrar retirada</button>')}`);
+    ${card(`<div class="monthnav month-pill"><button type="button" class="icon-btn" data-action="wd-ym" data-ym="${ymAdd(ym, -1)}" aria-label="Mês anterior">${ic('left')}</button><h2>${monthYear(ym)}</h2><button type="button" class="icon-btn" data-action="wd-ym" data-ym="${ymAdd(ym, 1)}" aria-label="Próximo mês">${ic('right')}</button></div>`)}
+    <div class="kv" role="status"><span class="grow">${mw68Label(m, 'no mês')}</span><b>${money(m.out)}</b></div>
+    ${p.broken.filter(w => inM(w.date)).map(w => `<p class="alert-strip warn">Confira a divisão desta retirada (${br(w.date)}).</p>`).join('')}
+    ${pend}
+    ${m.wds.length ? m.wds.map(w => `<button type="button" class="item" data-action="wd-edit" data-id="${w.id}"><div class="ic">${ic('repeat')}</div>
+      <div class="grow"><div class="t">${br(w.date)} · ${money(w.amount)}</div><div class="s">${dest(w)}${w.total > w.amount + 0.005 ? ` · ${money(round2(w.total - w.amount))} ficou no Mercado Pago` : ''}</div></div>${ic('right', 'chev')}</button>`).join('')
+      : emptyState('repeat', `Nenhuma retirada registrada em ${monthLabel(ym)}`, 'Quando transferir do Mercado Pago para o Itaú ou o Santander, registre aqui.', '<button class="btn primary" data-action="wd-new">Registrar retirada</button>')}
+    ${linked.length ? `<p class="strong">Já na retirada (não somam de novo)</p>${linked.map(x => card(`<p class="mt-0">Extrato: ${line(x.t)}<br><span class="note">Retirada de ${br(x.w.date)}${x.dest ? ` · parte de ${who(x.dest)}` : ''} · ${x.explicit ? 'você ligou' : 'correspondência provável'}</span></p>${x.explicit ? btn('Desfazer esta ligação', x.t, '') : btn('É outra transferência', x.t, 'other')}`)).join('')}` : ''}
+    ${only.length ? `<p class="strong">Só no extrato (somam no total)</p>${only.map(x => card(`<p class="mt-0">${line(x.t)}</p>${x.decided ? btn('Rever esta decisão', x.t, '') : ''}`)).join('')}` : ''}`);
+}
+// mostra o efeito por mês antes de gravar
+function mw68Choose(d) {
+  const orig = state.paidAdj, before = mpOut().out;
+  state.paidAdj = JSON.parse(JSON.stringify(orig || {}));
+  let after = null; try { if (mw68Set(d.tx, d.do, d.wd || null, d.dest || null)) after = mpOut().out; } finally { state.paidAdj = orig; }
+  if (!after) return toast('Os dados mudaram: confira de novo');
+  const diff = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(k => (before[k] || 0) !== (after[k] || 0)).sort();
+  if (!confirm(state.hidden ? 'Confirmar esta escolha? O saldo não muda.' : `${diff.map(k => `Retirado em ${monthLabel(k)}: ${money((before[k] || 0) / 100)} → ${money((after[k] || 0) / 100)}`).join('\n') || 'O total não muda.'}\n\nO saldo não muda. Confirmar?`)) return;
+  mw68Set(d.tx, d.do, d.wd || null, d.dest || null); save(); render(); sheetWdList(); toast('Anotado. O saldo não mudou.');
 }
 function sheetWd(id) {
+  if (!id && typeof seen68 === 'function') ui.wdSeen = seen68();
   const w = id && withdrawals().find(x => x.id === id), mps = mpAccs(), dests = state.accounts.filter(a => a.bank !== 'mercadopago');
   if (!mps.length) return toast('Cadastre a conta Mercado Pago primeiro');
   if (!dests.length) return toast('Cadastre a conta Itaú ou Santander primeiro');
@@ -612,6 +698,7 @@ function sheetWd(id) {
   <form data-form="wd" id="wd-form"><input type="hidden" name="id" value="${w ? w.id : ''}">
     <p class="sheet-hint">Registre a transferência que você fez no app do banco. Pode dividir entre as contas; o que não for distribuído fica no Mercado Pago.</p>
     ${!w && typeof f66Row === 'function' ? f66Row() : ''}
+    ${!w && typeof sync68 === 'function' && !sync68() ? '<p class="note">Sem sincronização: o Planner não confere se a retirada foi registrada em outro aparelho.</p>' : ''}
     ${mps.length > 1 ? field('Sai de', `<select name="from">${mps.map(a => `<option value="${a.id}" ${w && w.from === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>`) : `<input type="hidden" name="from" value="${mps[0].id}">`}
     <div class="fields2">
       ${field('Valor da retirada', `<input name="total" inputmode="decimal" placeholder="0,00" value="${w ? fmtInput(w.total) : ''}" required>`, 'money')}
@@ -646,9 +733,11 @@ document.addEventListener('click', e => {
   const a = b.dataset.action;
   if (a === 'pay-edit') { const ev = findEv(b.dataset.key); if (ev) sheetPay(ev, true); }
   else if (a === 'wd-new') sheetWd();
-  else if (a === 'wd-list') sheetWdList();
+  else if (a === 'wd-list') sheetWdList(b.dataset.ym || ymOf(todayStr()));
+  else if (a === 'wd-ym') sheetWdList(b.dataset.ym);
+  else if (a === 'mw68') mw68Choose(b.dataset);
   else if (a === 'wd-edit') sheetWd(b.dataset.id);
-  else if (a === 'wd-del') { if (confirm('Desfazer esta retirada? Os saldos voltam ao que eram antes dela.')) { delWithdrawal(b.dataset.id); save(); closeSheet(); render(); toast('Retirada desfeita'); } }
+  else if (a === 'wd-del') { if (confirm('Desfazer esta retirada? Os saldos voltam ao que eram antes dela.')) { const seen = mpOut().pairs.some(x => x.w.id === b.dataset.id); delWithdrawal(b.dataset.id); save(); closeSheet(); render(); toast(seen ? 'A retirada foi desfeita no Planner. A transferência continua no extrato.' : 'Retirada desfeita'); } }
 });
 document.addEventListener('submit', e => {
   const f = e.target, type = f.dataset && f.dataset.form;
@@ -663,8 +752,11 @@ document.addEventListener('submit', e => {
   }
   if (f.elements.f66) return f66Submit(f); // v66: veio do fechamento, que confere e grava uma vez só
   const r = wdRead(f); if (r.err) return toast(r.err);
-  putWithdrawal(r.d.id || uid(), r.d.from, r.d.date || todayStr(), r.total, r.to, r.d);
-  save(); closeSheet(); render(); toast(r.d.id ? 'Retirada atualizada' : 'Retirada registrada');
+  const id = r.d.id || (typeof id68 === 'function' ? id68() : uid());
+  const put = () => putWithdrawal(id, r.d.from, r.d.date || todayStr(), r.total, r.to, r.d);
+  const done = () => { closeSheet(); render(); toast(r.d.id ? 'Retirada atualizada' : 'Retirada registrada'); };
+  if (r.d.id || typeof confirm68 !== 'function') { put(); save(); return done(); } // editar: como sempre
+  confirm68({ id, seen: ui.wdSeen, build: put, local: () => { put(); save(); return true; }, done, review: () => { ui.wdSeen = seen68(); } });
 });
 
 // ================= Mercado Pago: entradas de trabalho (v48) =================
@@ -944,6 +1036,8 @@ function ibItems() {
     }
     for (const r of rows.slice(from)) r.card = c.id; // v63: a Conferência liga a linha ao cartão
   });
+  for (const ym of new Set(mpOut().pending.map(g => [...g.months].sort()[0]))) // v68: uma linha por mês
+    add('repeat', `Mercado Pago · ${monthLabel(ym)}`, 'Transferências para conferir no “Retirado”', 'wd-list', `data-ym="${ym}"`);
   return rows;
 }
 function ibHomeHtml() {

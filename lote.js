@@ -4,7 +4,7 @@
    movimentação vinda de outro arquivo), cardTx.link (compra lançada casada; '' = é outra) e paidAdj 'i61:<tx>'
    (movimento esquecido aplicado no saldo quando o arquivo não traz saldo final). */
 
-const lt = { p: null, sig: '', undo: null };
+const lt = { p: null, sig: '', undo: null, ans: {}, pg: 0, only: false };
 const LT_KEYS = ['tx', 'cardTx', 'invoices', 'paid', 'paidAdj', 'accounts', 'cards', 'entries', 'profile', 'skipInv'];
 const ltSnap = () => JSON.stringify(Object.fromEntries(LT_KEYS.map(k => [k, state[k]])));
 const ltStamp = () => JSON.stringify(Object.fromEntries(LT_KEYS.map(k => [k, state[k]])), (k, v) => k === 'upd' || k === 'dev' ? undefined : v);
@@ -137,12 +137,57 @@ function ltRun(p, plan, ch) {
   const before = new Set(state.tx.map(t => t.id));
   const r = applyImport(acc, res, dec);
   const added = state.tx.filter(t => !before.has(t.id));
-  // arquivo sem saldo final: o esquecido posterior ao saldo informado só entra no saldo se a pessoa mandar
-  const loose = res.balance != null || acc.noBase ? [] : added.filter(t => !t.matched);
-  const after = loose.filter(t => inAnchor(acc.id, t.date) === false), sameDay = loose.filter(t => inAnchor(acc.id, t.date) === 'ask');
-  for (const t of [...(ch.bal === '0' ? [] : after), ...(ch.day === '0' ? sameDay : [])])
-    (state.paidAdj ||= {})['i61:' + t.id] = { amt: t.amount, acc: acc.id, at: Date.now(), pd: t.date };
-  return { acc, r, added, after, sameDay };
+  const ask = res.balance != null || acc.noBase ? { list: [], missing: [] } : ltBalance(acc, added, dec, ch.ans || {});
+  return { acc, r, added, ask: ask.list, missing: ask.missing };
+}
+// v68: arquivo sem saldo final — cada movimento que pode mudar o saldo tem resposta própria (sem padrão)
+function ltCovered(acc, added, dec) {
+  const mp = mpOut(), ids = new Set([...Object.keys(dec.link), ...mp.covered]); // já ligado a lançamento/retirada
+  const used = new Set(Object.values(dec.link));
+  for (const t of added) { // o outro lado de uma retirada (entrada na conta pessoal) já está no saldo pelo registro
+    if (ids.has(t.id) || !t.own || t.amount <= 0) continue;
+    const hit = Object.entries(state.paidAdj || {}).find(([k, x]) => /^w:[^:]+:/.test(k) && !used.has(k) && x.acc === acc.id && Math.abs(x.amt - t.amount) < 0.005
+      && ltDays(((state.paidAdj['w:' + x.of] || {}).wd || {}).date || t.date, t.date) <= 3);
+    if (hit) { used.add(hit[0]); ids.add(t.id); }
+  }
+  return { ids, doubt: new Set(mp.pending.flatMap(g => g.txs.map(t => t.id))) };
+}
+function ltBalance(acc, added, dec, ans) {
+  const cov = ltCovered(acc, added, dec), list = [], missing = [], A = state.paidAdj ||= {};
+  const rows = added.filter(t => !t.matched && t.amount && !cov.ids.has(t.id) && !A['i61:' + t.id] && inAnchor(acc.id, t.date) !== true)
+    .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+  for (const t of rows) {
+    const before = accBal(acc), choice = ans[t.id];
+    if (choice === 'apply') {
+      if (!(Date.now() > (acc.baseAt || 0))) throw new Error('relógio do aparelho antes do saldo informado');
+      A['i61:' + t.id] = { amt: t.amount, acc: acc.id, at: Date.now(), pd: t.date };
+    } else if (choice !== 'hist') missing.push(t.id);
+    list.push({ t, before, after: accBal(acc), choice, doubt: cov.doubt.has(t.id) });
+  }
+  return { list, missing };
+}
+function ltAskHtml(acc, list) {
+  if (!list.length) return '';
+  const left = list.filter(x => !x.choice).length, show = lt.only && left ? list.filter(x => !x.choice) : list;
+  const pages = Math.ceil(show.length / 10); lt.pg = Math.min(Math.max(lt.pg, 0), pages - 1);
+  const since = shortDate(anchorDay(acc));
+  const rows = show.slice(lt.pg * 10, lt.pg * 10 + 10).map(x => {
+    const t = x.t, v = Math.abs(t.amount), inc = t.amount > 0, n = list.indexOf(x);
+    const radio = (val, label) => `<label class="field check"><input type="radio" name="q${n}" value="${val}" data-q="${esc(t.id)}" ${x.choice === val ? 'checked' : ''}><span>${label}</span></label>`;
+    return `<fieldset class="lt-q"><legend>${shortDate(t.date)} · ${state.hidden ? 'Movimento' : `${ltName(t)} · ${inc ? 'entrada' : 'saída'} de ${money(v)}`}</legend>
+      <p class="note mt-0">Este movimento já estava no saldo informado de ${since}?</p>
+      ${x.doubt ? '<p class="note">Parece transferência de uma retirada já registrada, que já saiu do saldo. Se for a mesma, escolha "Já estava".</p>' : ''}
+      ${radio('hist', 'Já estava · só guardar no extrato')}
+      ${radio('apply', state.hidden ? 'Ainda não estava · atualizar o saldo' : `Ainda não estava · ${inc ? 'somar' : 'descontar'} no saldo`)}
+      ${state.hidden ? '' : `<p class="small">Saldo antes ${money(x.before)} · se já estava ${money(x.before)} · se não estava ${money(round2(x.before + t.amount))}${x.choice ? ` · acumulado ${money(x.after)}` : ''}</p>`}</fieldset>`;
+  }).join('');
+  const nav = (label, q, off) => `<button type="button" class="btn outline" data-action="lt-q" data-q="${q}" ${off ? 'disabled' : ''}>${label}</button>`;
+  return `<p class="strong">O que entra no saldo?</p>
+    <p class="sheet-hint">O arquivo não traz saldo final. Responda cada movimento.</p>
+    <p role="status">${left ? `Falta decidir: ${left} de ${list.length}. Prévia incompleta.` : 'Tudo respondido.'}</p>
+    <div class="btns">${nav(lt.only ? 'Ver todos' : 'Falta decidir', 'only', !left && !lt.only)}${nav('Próxima pendência', 'next', !left)}</div>
+    ${rows}
+    ${pages > 1 ? `<div class="btns">${nav('Anterior', 'prev', !lt.pg)}<span class="note">Página ${lt.pg + 1} de ${pages}</span>${nav('Próxima', 'fwd', lt.pg >= pages - 1)}</div>` : ''}`;
 }
 // Saldo, fatura e limite pelos motores do próprio app
 function ltMeasure(ym, cardId, also = []) {
@@ -180,7 +225,7 @@ function ltTarget(p) {
   if (!c) p.cardId = null;
 }
 function ltStart(p) {
-  p.newId = uid(); lt.p = p; lt.sig = '';
+  p.newId = uid(); lt.p = p; lt.sig = ''; lt.ans = {}; lt.pg = 0; lt.only = false;
   ltPaint();
 }
 function ltPaint() {
@@ -190,8 +235,9 @@ function ltPaint() {
   const plan = ltPlan(p);
   // contexto mudou (outro cartão, dado novo da nuvem): as respostas anteriores não valem mais
   const sig = JSON.stringify([hashStr(ltStamp()), p.cardId, plan.ym, plan.lines.map(l => [l.id, l.seen, l.def, l.cands.map(c => c.key)]), (plan.missing || []).map(t => t.id)]);
-  if (lt.sig && sig !== lt.sig) for (const k in ch) delete ch[k];
+  if (lt.sig && sig !== lt.sig) { for (const k in ch) delete ch[k]; lt.ans = {}; }
   lt.sig = sig;
+  ch.ans = lt.ans; // respostas de saldo ficam fora da página: paginar e filtrar não perde nada
   const sim = ltSim(p, plan, ch), out = sim.out;
   const news = plan.lines.filter(l => p.type === 'card' ? !plan.have.has(l.id) : !l.seen);
   const ask = news.filter(l => l.def !== null);
@@ -218,9 +264,8 @@ function ltPaint() {
   }
   if (plan.paidDest) extra += `<p class="sheet-hint"><b>A fatura de ${yn(plan.ym)} está paga</b> e este arquivo é diferente do importado. Desmarque o pagamento antes de trocar.</p>`;
   if (sim.added.length && !plan.same) extra += `<p class="note">${sim.added.length} compra(s) lançada(s) à mão somam além do total do arquivo. Depois de importar, use "Comparar compras" na fatura.</p>`;
-  if (out.after && out.after.length) extra += `<p class="sheet-hint">O arquivo não traz saldo final. ${out.after.length} movimento(s) posterior(es) ao saldo informado:</p>${radio('bal', '1', ch.bal !== '0', 'Aplicar no saldo')}${radio('bal', '0', ch.bal === '0', 'Só mostrar no extrato')}`;
-  if (out.sameDay && out.sameDay.length) extra += `<p class="sheet-hint">${out.sameDay.length} movimento(s) no mesmo dia do saldo informado já estavam nele?</p>${radio('day', '1', ch.day === '1', 'Sim, já estavam')}${radio('day', '0', ch.day === '0', 'Não, aplicar')}`;
   const acc = p.type !== 'card' && state.accounts.find(a => a.id === p.accId);
+  if (acc && out.ask) extra += ltAskHtml(acc, out.ask);
   if (acc && p.res.balance != null && mkCurrent(acc) && (p.res.balanceDate || todayStr()) === acc.balanceDate && Math.abs(p.res.balance - acc.base) >= 0.005 && news.length)
     extra += `<p class="sheet-hint">Você conferiu este saldo no mesmo dia (${money(acc.base)}); o arquivo traz ${money(p.res.balance)}.</p>${radio('mk', 'keep', ch.mk !== 'file', 'Manter o conferido')}${radio('mk', 'file', ch.mk === 'file', 'Usar o do arquivo')}`;
   const impact = Object.entries(sim.after).map(([k, x]) => {
@@ -230,7 +275,7 @@ function ltPaint() {
   const picks = ask.map(l => ch['l' + l.i] ?? l.def).filter(v => v && v !== 'new'), twice = !plan.same && new Set(picks).size < picks.length; // um destino por linha
   const dups = plan.dups || [], swaps = dups.filter(d => ch['c' + d.ym] === 'replace');
   const open67 = plan.paidDest || swaps.length > 1 || dups.some(d => !ch['c' + d.ym]) || swaps.some(d => d.lock || (d.only.length && !ch['x' + d.ym]));
-  const pending = open67 || twice || ask.some(l => !(ch['l' + l.i] ?? l.def)) || (plan.missing && plan.missing.length && !plan.same && !ch.miss) || (out.sameDay && out.sameDay.length && !ch.day);
+  const pending = open67 || twice || ask.some(l => !(ch['l' + l.i] ?? l.def)) || (plan.missing && plan.missing.length && !plan.same && !ch.miss) || (out.missing && out.missing.length > 0);
   const nothing = !sim.changed;
   const count = p.type === 'card' ? plan.lines.length - news.length : plan.lines.filter(l => l.seen).length;
   box.innerHTML = nothing ? `<p class="sheet-hint">Nada novo: este arquivo já foi importado. Nada será alterado.</p>` : `<form id="lt-form" autocomplete="off">
@@ -249,10 +294,10 @@ function ltConfirm() {
   if (lt.sig !== sig) return toast('Os dados mudaram: confira a prévia de novo');
   const btn = $('#lt-form [data-action="confirm-import"]'); if (!btn || btn.disabled) return;
   btn.disabled = true; // toque duplo
-  const ch = ltChoices(), before = ltSnap();
+  const ch = { ...ltChoices(), ans: lt.ans }, before = ltSnap();
   holdSave = true;
   let out;
-  try { out = ltRun(p, ltPlan(p), ch); }
+  try { out = ltRun(p, ltPlan(p), ch); if (out.missing && out.missing.length) throw new Error('falta resposta'); }
   catch (e) { Object.assign(state, JSON.parse(before)); console.error(e); return toast('Não consegui importar. Nada foi alterado.'); }
   finally { holdSave = false; }
   try { save(); }
@@ -277,7 +322,20 @@ function ltUndo() {
   save(); lt.undo = null;
   return '';
 }
-document.addEventListener('change', e => { if (e.target.closest('#lt-form') || e.target.id === 'imp-card' || e.target.id === 'imp-ym') ltPaint(); });
+document.addEventListener('change', e => {
+  if (!(e.target.closest('#lt-form') || e.target.id === 'imp-card' || e.target.id === 'imp-ym')) return;
+  const q = e.target.dataset.q, val = e.target.value;
+  if (q) lt.ans[q] = val;
+  ltPaint();
+  if (q) { const el = [...document.querySelectorAll('#lt-box [data-q]')].find(x => x.dataset.q === q && x.value === val); if (el) el.focus(); }
+});
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-action="lt-q"]'); if (!b) return;
+  const q = b.dataset.q;
+  if (q === 'only') { lt.only = !lt.only; lt.pg = 0; } else if (q === 'next') { lt.only = true; lt.pg = 0; } else lt.pg += q === 'fwd' ? 1 : -1;
+  ltPaint();
+  const el = $(q === 'next' ? '#lt-box .lt-q input' : `#lt-box [data-action="lt-q"][data-q="${q}"]`); if (el) el.focus();
+});
 document.addEventListener('click', e => {
   if (!e.target.closest('[data-action="lt-undo"]')) return;
   const err = ltUndo(); if (err) return toast(err);

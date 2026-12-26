@@ -691,3 +691,5 @@ body:has(#sheet-root .overlay) .f66-back { bottom: auto; top: calc(env(safe-area
 .c67-opt { height: auto; min-height: 44px; white-space: normal; text-align: left; }
 .c67-opt b, .c67-opt .small { display: block; }
 .c67-opt .small { font-weight: 400; }
+
+.lt-q{border:1px solid var(--line);border-radius:12px;padding:12px;margin:0 0 12px;min-width:0}.lt-q legend{font-weight:600;padding:0 4px;overflow-wrap:anywhere}
