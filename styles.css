@@ -670,3 +670,19 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .tl-list { list-style: none; margin: var(--sp-2) 0 0; padding: 0; }
 .tl-list li { border-left: 1.5px solid var(--c-line); padding: var(--sp-1) 0 var(--sp-1) var(--sp-3); font-size: var(--fs-callout); overflow-wrap: anywhere; }
 .tl-list time { display: block; font-size: var(--fs-caption); color: var(--c-text-2); }
+/* v66: fechamento do mês */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.f66-list { list-style: none; margin: 0; padding: 0; }
+.f66-item { border-bottom: 1px solid var(--c-line); padding: var(--sp-2) 0; overflow-wrap: anywhere; }
+.f66-item p { margin: 0; font-size: var(--fs-callout); }
+.f66-item .btn { flex: none; min-height: var(--touch); padding: 0; }
+.f66-st { display: inline-block; font-size: var(--fs-caption); font-weight: var(--fw-bold); margin-right: var(--sp-1); color: var(--c-warn); }
+.f66-item.ok .f66-st { color: var(--c-success); }
+.sheet summary { min-height: var(--touch); line-height: var(--touch); cursor: pointer; }
+.sheet .btn.block { white-space: normal; height: auto; padding-block: var(--sp-2); text-align: center; }
+.f66-tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-caption); }
+.f66-tbl th, .f66-tbl td { text-align: right; padding: var(--sp-1) 0 var(--sp-1) var(--sp-1); overflow-wrap: anywhere; }
+.f66-tbl th:first-child { text-align: left; padding-left: 0; }
+.f66-tbl td { white-space: nowrap; }
+.f66-back { position: fixed; z-index: 60; left: var(--sp-4); bottom: calc(var(--tab-h) + var(--safe-b) + 22px); flex: none; width: auto; min-height: var(--touch); }
+body:has(#sheet-root .overlay) .f66-back { bottom: auto; top: calc(env(safe-area-inset-top) + var(--sp-1)); left: 50%; transform: translateX(-50%); white-space: nowrap; }

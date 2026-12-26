@@ -574,7 +574,8 @@ function mpCardHtml() {
     ${linkRow('', `Entradas de trabalho em ${monthLabel(ym)}`, money(m.work), 'wk-list')}
     ${linkRow('', `Retirado em ${monthLabel(ym)}`, money(m.out), 'wd-list')}
     ${linkRow('', `Rendimentos em ${monthLabel(ym)}`, money(m.yld), 'yl-list')}
-    <div class="btns"><button class="btn primary" data-action="wk-new">+ Entrada</button><button class="btn outline" data-action="wd-new">Registrar retirada</button></div>`);
+    <div class="btns"><button class="btn primary" data-action="wk-new">+ Entrada</button><button class="btn outline" data-action="wd-new">Registrar retirada</button></div>
+    ${typeof f66Row === 'function' ? f66Row() : ''}`);
 }
 function sheetYields(ym) {
   ym = ym || ymOf(todayStr());
@@ -610,6 +611,7 @@ function sheetWd(id) {
   openSheet(`${sheetHead(w ? 'Editar retirada' : 'Retirada de salário')}
   <form data-form="wd" id="wd-form"><input type="hidden" name="id" value="${w ? w.id : ''}">
     <p class="sheet-hint">Registre a transferência que você fez no app do banco. Pode dividir entre as contas; o que não for distribuído fica no Mercado Pago.</p>
+    ${!w && typeof f66Row === 'function' ? f66Row() : ''}
     ${mps.length > 1 ? field('Sai de', `<select name="from">${mps.map(a => `<option value="${a.id}" ${w && w.from === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>`) : `<input type="hidden" name="from" value="${mps[0].id}">`}
     <div class="fields2">
       ${field('Valor da retirada', `<input name="total" inputmode="decimal" placeholder="0,00" value="${w ? fmtInput(w.total) : ''}" required>`, 'money')}
@@ -659,6 +661,7 @@ document.addEventListener('submit', e => {
     if (d.edit) changePay(ev, o); else if (!ev.paid) applyPaid(ev, true, o);
     save(); closeSheet(); render(); return toast(d.edit ? 'Pagamento atualizado' : o.via === 'credito' ? 'Pago no crédito ✓ (entra na fatura)' : 'Pago ✓');
   }
+  if (f.elements.f66) return f66Submit(f); // v66: veio do fechamento, que confere e grava uma vez só
   const r = wdRead(f); if (r.err) return toast(r.err);
   putWithdrawal(r.d.id || uid(), r.d.from, r.d.date || todayStr(), r.total, r.to, r.d);
   save(); closeSheet(); render(); toast(r.d.id ? 'Retirada atualizada' : 'Retirada registrada');
@@ -946,7 +949,7 @@ function ibHomeHtml() {
 const ibRow = (attrs, icon, title, sub, value) => `<button class="item" ${attrs}><div class="ic">${ic(icon)}</div><div class="grow"><div class="t">${title}</div><div class="s">${sub}</div></div>${value == null ? '' : `<div class="v">${money(value)}</div>`}</button>`;
 function viewInbox() {
   const rows = ibItems();
-  return `${pageTitle('Caixa de entrada', 'home')}<div class="wrap">${card(linkRow('check', 'Conferência por instituição', '', 'cf-open') + linkRow('tag', 'Categorias aprendidas', '', 'cm-open'))}${card(rows.length ? rows.map(r => ibRow(`data-action="${r.action}" ${r.data}`, r.icon, r.action === 'ib-prop' || r.action === 'rc-open' ? esc(r.title) : r.title, r.sub, r.value)).join('') : '<div class="empty">Tudo em dia. Nada esperando decisão.</div>', 'ib-list')}${card(linkRow('clip', 'Fila WhatsApp', fqKeys().length ? '' : 'Configurar', 'fq-open'))}</div>`;
+  return `${pageTitle('Caixa de entrada', 'home')}<div class="wrap">${card((typeof f66Row === 'function' ? f66Row() : '') + linkRow('check', 'Conferência por instituição', '', 'cf-open') + linkRow('tag', 'Categorias aprendidas', '', 'cm-open'))}${card(rows.length ? rows.map(r => ibRow(`data-action="${r.action}" ${r.data}`, r.icon, r.action === 'ib-prop' || r.action === 'rc-open' ? esc(r.title) : r.title, r.sub, r.value)).join('') : '<div class="empty">Tudo em dia. Nada esperando decisão.</div>', 'ib-list')}${card(linkRow('clip', 'Fila WhatsApp', fqKeys().length ? '' : 'Configurar', 'fq-open'))}</div>`;
 }
 function sheetUncat() {
   const rules = cmFold();

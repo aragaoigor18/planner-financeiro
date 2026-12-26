@@ -53,10 +53,10 @@ function cfAccount(t, a) {
   ];
 }
 
-function cfCard(t, c, inboxRows) {
+function cfCard(t, c, inboxRows, month) { // v66: month = competência escolhida no fechamento
   const id = `data-id="${esc(c.id)}"`;
   let ym, inv;
-  try { ym = openInvoiceYm(c); inv = invoice(c, ym); } catch (e) { console.warn('conferência fatura', e && e.name); }
+  try { ym = month || openInvoiceYm(c); inv = invoice(c, ym); } catch (e) { console.warn('conferência fatura', e && e.name); }
   const at = `${id} data-ym="${ym}"`;
   const read = () => { if (!inv) throw new Error('fatura ilegível'); return inv; };
   const empty = v => !v.paid && !v.total && !v.mk && !v.items.length && !v.semDet;
@@ -193,7 +193,7 @@ function viewConf() {
     <summary class="cf-sum ${g.status}"><span class="cf-ic">${ic(cfIcon(g.status))}</span><span class="grow"><span class="strong">${esc(g.label)} · ${CF_WORD[g.status]}</span>${g.reason ? `<span class="note">${esc(g.reason)}</span>` : ''}</span><span class="cf-more" aria-hidden="true">${ic('right')}</span></summary>
     ${g.key === 'mercadopago' ? '<p class="note">Saldo de trabalho, separado das contas pessoais. Rendimento não conta como entrada de trabalho.</p>' : ''}
     ${g.products.map(p => cfProductHtml(p, week, btn, kv)).join('')}</details>`).join('') + none('acc') + none('card');
-  return `${pageTitle('Conferência', 'home')}<div class="wrap cf">
+  return `${pageTitle('Conferência', 'home')}<div class="wrap cf">${typeof f66Row === 'function' ? card(f66Row()) : ''}
     <div class="cf-bar"><div class="chips">${[[false, 'Hoje'], [true, 'Semana']].map(([w, l]) => `<button type="button" class="chip ${w === week ? 'on' : ''}" data-action="cf-mode" data-week="${w ? 1 : 0}" aria-pressed="${w === week}">${l}</button>`).join('')}</div></div>
     ${status}${due}${inbox}${inst}</div>`;
 }
