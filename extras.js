@@ -449,7 +449,7 @@ function payInfo(key) {
   const a = (state.paidAdj || {})[key];
   if (!a || !a.via) return 'Forma e banco não informados · informar';
   const where = a.via === 'credito' ? ((state.cards.find(c => c.id === (a.card || a.lcard)) || {}).name || 'cartão') : accName(a.lacc || a.acc) || 'banco não informado';
-  return `${VIA[a.via]} · ${esc(where)}${a.pd ? ' · ' + shortDate(a.pd) : ''}`;
+  return `${VIA[a.via] || 'Transferência'} · ${esc(where)}${a.pd ? ' · ' + shortDate(a.pd) : ''}`;
 }
 // O efeito do pagamento já está dentro de um saldo informado/extrato? Então editar só registra a informação.
 function payAbsorbed(key) {
@@ -826,20 +826,21 @@ document.addEventListener('submit', e => {
 // A lista é calculada na hora e não grava nada. Só as propostas são dados: paidAdj['ib58:<origem>:<id na origem>'] =
 // { amt: 0, at, ib58: { source, ext, status: waiting|done|discarded, name, cents, date, via, target, seen } }.
 // amt 0: proposta aguardando não mexe em saldo, fatura nem limite. Quem vai criar propostas é a v1.1.59.
-const IB_VIA = { pix: 'Pix', debito: 'Débito', credito: 'Crédito' };
+const IB_VIA = { pix: 'Pix', debito: 'Débito', credito: 'Crédito', boleto: 'Boleto', transferencia: 'Transferência' };
 const ibKey = (source, ext) => `ib58:${source}:${encodeURIComponent(ext)}`;
 const ibEntryId = p => `ib-${p.source}-${encodeURIComponent(p.ext)}`; // identidade fixa: aplica uma vez, mesmo em dois aparelhos
 const ibRec = key => (state.paidAdj || {})[key];
+const ibProp = key => { const x = ibRec(key); return x && (x.ib58 || x.q59); }; // proposta local (v58) ou da fila (v59)
 const ibText = s => state.hidden ? String(s).replace(/R\$\s*-?\s*\d[\d.]*(,\d{1,2})?|\d[\d.]*,\d{2}/g, '••••') : String(s); // valor escrito dentro do nome
 function ibPropose({ source, ext, name, cents, date, via } = {}) {
   name = String(name || '').trim(); ext = String(ext || '').trim();
-  if (!['local', 'whatsapp'].includes(source) || !ext || !name || !IB_VIA[via] || !Number.isSafeInteger(cents) || cents <= 0) return false;
+  if (!['local', 'whatsapp'].includes(source) || !ext || !name || !['pix', 'debito', 'credito'].includes(via) || !Number.isSafeInteger(cents) || cents <= 0) return false;
   if (!/^\d{4}-\d\d-\d\d$/.test(date) || dayOfTs(toDate(date).getTime()) !== date) return false;
   const key = ibKey(source, ext); if (ibRec(key)) return false; // mesmo id da origem: já conhecida
   (state.paidAdj ||= {})[key] = { amt: 0, acc: null, at: Date.now(), ib58: { source, ext, status: 'waiting', name, cents, date, via } };
   save(); return true;
 }
-const ibPut = (key, patch) => { const x = ibRec(key); state.paidAdj[key] = { ...x, ib58: { ...x.ib58, ...patch, doneAt: Date.now() } }; };
+const ibPut = (key, patch) => { const x = ibRec(key), f = x.q59 ? 'q59' : 'ib58'; state.paidAdj[key] = { ...x, [f]: { ...x[f], ...patch, doneAt: Date.now() } }; };
 function ibTargetOk(target) {
   const [kind, id] = String(target || '').split('|');
   return kind === 'entry' ? state.entries.some(e => e.id === id) : kind === 'ev' ? !!state.paid[id] : kind === 'tx' ? state.tx.some(t => t.id === id) : kind === 'ctx' && state.cardTx.some(t => t.id === id);
@@ -847,14 +848,14 @@ function ibTargetOk(target) {
 // Lançamentos parecidos (mesmo valor, até 3 dias) que ainda não foram usados por outra proposta
 function ibSimilar(p) {
   const amt = p.cents / 100, same = v => Math.abs(v - amt) < 0.005, close = d => !!d && near(d, p.date, 3), credit = p.via === 'credito';
-  const used = new Set(Object.values(state.paidAdj || {}).map(x => x && x.ib58 && x.ib58.status === 'done' && x.ib58.target).filter(Boolean));
+  const used = new Set(Object.values(state.paidAdj || {}).map(x => x && (x.ib58 || x.q59)).filter(q => q && q.status === 'done' && q.target).map(q => q.target));
   const out = [], add = (v, name, date, paid = true) => { if (!used.has(v)) out.push({ v, name, date, paid }); };
   const ym = ymOf(p.date);
   for (const m of [ymAdd(ym, -1), ym, ymAdd(ym, 1)]) for (const ev of eventsOf(m))
     if (ev.kind === 'expense' && !(credit && ev.type === 'card') && same(ev.amount) && close(ev.date)) add('ev|' + ev.key, ev.name, ev.date, ev.paid);
   if (credit) {
     for (const e of state.entries) if (e.cardId && e.kind === 'expense' && same(e.amount) && close(e.date)) add('entry|' + e.id, e.name, e.date);
-    for (const t of state.cardTx) if (same(t.amount) && close(t.date)) add('ctx|' + t.id, t.name, t.date);
+    for (const t of state.cardTx) if ((same(t.amount) || (p.n > 1 && t.of === p.n && Math.abs(t.amount - amt / p.n) < 0.02)) && close(t.date)) add('ctx|' + t.id, t.name, t.date);
   } else for (const t of state.tx) if (t.amount < 0 && same(-t.amount) && close(t.date) && !(t.matched && out.some(o => o.v === 'ev|' + t.matched))) add('tx|' + t.id, t.name, t.date);
   return out;
 }
@@ -909,7 +910,8 @@ function ibItems() {
     else if (!p.seen && (p.status === 'done' ? !ibTargetOk(p.target) : state.entries.some(e => e.id === ibEntryId(p))))
       add('warn', ibText(p.name), 'Conferir sem relançar', 'ib-prop', data, p.cents / 100);
   }
-  if (typeof rcLive === 'function') for (const r of rcLive()) if (!r.link) add('receipt', ibText(r.name || 'Comprovante'), 'Comprovante sem vínculo · não mexe no saldo', 'rc-open', `data-id="${esc(r.id)}"`, r.amount || null);
+  if (typeof fqRows === 'function') fqRows(add);
+  if (typeof rcLive === 'function') for (const r of rcLive()) if (!r.link && !(typeof fqHolds === 'function' && fqHolds(r.id))) add('receipt', ibText(r.name || 'Comprovante'), 'Comprovante sem vínculo · não mexe no saldo', 'rc-open', `data-id="${esc(r.id)}"`, r.amount || null);
   const un = ibUncat().length;
   if (un) add('tag', `${un} lançamento${un > 1 ? 's' : ''} sem categoria`, 'Já registrado · falta classificar', 'ib-uncat');
   const wd = workDups().length;
@@ -938,7 +940,7 @@ function ibHomeHtml() {
 const ibRow = (attrs, icon, title, sub, value) => `<button class="item" ${attrs}><div class="ic">${ic(icon)}</div><div class="grow"><div class="t">${title}</div><div class="s">${sub}</div></div>${value == null ? '' : `<div class="v">${money(value)}</div>`}</button>`;
 function viewInbox() {
   const rows = ibItems();
-  return `${pageTitle('Caixa de entrada', 'home')}<div class="wrap">${card(rows.length ? rows.map(r => ibRow(`data-action="${r.action}" ${r.data}`, r.icon, r.action === 'ib-prop' || r.action === 'rc-open' ? esc(r.title) : r.title, r.sub, r.value)).join('') : '<div class="empty">Tudo em dia. Nada esperando decisão.</div>', 'ib-list')}</div>`;
+  return `${pageTitle('Caixa de entrada', 'home')}<div class="wrap">${card(rows.length ? rows.map(r => ibRow(`data-action="${r.action}" ${r.data}`, r.icon, r.action === 'ib-prop' || r.action === 'rc-open' ? esc(r.title) : r.title, r.sub, r.value)).join('') : '<div class="empty">Tudo em dia. Nada esperando decisão.</div>', 'ib-list')}${card(linkRow('clip', 'Fila WhatsApp', fqKeys().length ? '' : 'Configurar', 'fq-open'))}</div>`;
 }
 function sheetUncat() {
   const list = ibUncat().sort((a, b) => b.x.date.localeCompare(a.x.date));
@@ -965,13 +967,13 @@ function sheetProp(key) {
 }
 function ibRead(f) {
   const d = Object.fromEntries(new FormData(f)), bool = v => v == null ? undefined : v === '1';
-  return { key: d.key, o: { acc: d.acc || '', card: d.card || '', link: d.same && d.same !== 'new' ? d.same : null, distinct: d.same === 'new', inc: bool(d.inc), det: bool(d.det) } };
+  return { key: d.key, o: { cat: d.cat || '', acc: d.acc || '', card: d.card || '', link: d.same && d.same !== 'new' ? d.same : null, distinct: d.same === 'new', inc: bool(d.inc), det: bool(d.det) } };
 }
-const ibSeen = (key, o) => JSON.stringify([ibRec(key), ibPlan(ibRec(key).ib58, o)]);
+const ibSeen = (key, o) => JSON.stringify([ibRec(key), ibPlan(ibProp(key), o)]);
 function paintIb() {
   const f = $('#ib-form'); if (!f) return;
-  const { key, o } = ibRead(f), x = ibRec(key); if (!x || x.ib58.status !== 'waiting') return;
-  const p = x.ib58, pl = ibPlan(p, o), hit = pl.sim.find(s => s.v === o.link);
+  const { key, o } = ibRead(f), p = ibProp(key); if (!p || p.status !== 'waiting') return;
+  const pl = ibPlan(p, o), hit = pl.sim.find(s => s.v === o.link);
   const radio = (name, v, on, label) => `<label class="field check"><input type="radio" name="${name}" value="${esc(v)}" ${on ? 'checked' : ''}><span>${label}</span></label>`;
   const links = hit && (hit.paid || !hit.v.startsWith('ev|'));
   const acc = state.accounts.find(a => a.id === o.acc), needs = p.via === 'credito' ? !o.card : hasAccounts() && !o.acc;
@@ -991,19 +993,24 @@ document.addEventListener('click', e => {
   const b = e.target.closest('[data-action]'); if (!b) return;
   const { action, key, i, ym } = b.dataset;
   if (action === 'ib-inbox') { ui.tab = 'inbox'; render(); scrollTo(0, 0); }
-  else if (action === 'ib-prop') sheetProp(key);
+  else if (action === 'ib-prop') key.startsWith('q59:') ? sheetFqProp(key) : sheetProp(key);
   else if (action === 'ib-uncat') sheetUncat();
   else if (action === 'ib-card') { ui.tab = 'cards'; ui.cardIdx = +i; ui.invYm = ym; render(); scrollTo(0, 0); }
-  else if (action === 'ib-drop' && confirm('Descartar esta proposta? Nada será lançado.')) { if (ibRec(key).ib58.status === 'waiting') ibPut(key, { status: 'discarded' }); save(); render(); closeSheet(); toast('Proposta descartada'); }
+  else if (action === 'ib-drop' && confirm('Descartar esta proposta? Nada será lançado.')) {
+    const end = err => { render(); closeSheet(); toast(err || 'Proposta descartada'); };
+    if (key.startsWith('q59:')) fqDecide(key, {}, true).then(end);
+    else { if (ibRec(key).ib58.status === 'waiting') ibPut(key, { status: 'discarded' }); save(); end(); }
+  }
   else if (action === 'ib-seen') { ibPut(key, { seen: true }); save(); render(); closeSheet(); }
 });
-document.addEventListener('submit', e => {
+document.addEventListener('submit', async e => {
   const f = e.target; if (!f.dataset || f.dataset.form !== 'ib') return;
   e.preventDefault();
   const { key, o } = ibRead(f);
-  if (!ibRec(key) || ibRec(key).ib58.status !== 'waiting') { closeSheet(); return toast('Esta proposta já foi decidida'); }
+  if (!ibProp(key) || ibProp(key).status !== 'waiting') { closeSheet(); return toast('Esta proposta já foi decidida'); }
   if (f.dataset.seen !== ibSeen(key, o)) { paintIb(); return toast('Os dados mudaram: confira de novo antes de confirmar'); }
-  const err = ibConfirm(key, o);
-  if (err) return toast(err);
+  const btn = f.querySelector('.btn.primary'); btn.disabled = true; // toque duplo
+  const err = key.startsWith('q59:') ? await fqDecide(key, o) : ibConfirm(key, o);
+  if (err) { btn.disabled = false; return toast(err); }
   save(); render(); closeSheet(); toast('Confirmado ✓');
 });

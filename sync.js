@@ -688,7 +688,7 @@ async function exportBackup() {
     toast('Criptografando…');
     email = LOCAL_BACKUP; key = (await deriveSecrets(LOCAL_BACKUP, pass)).encKey;
   }
-  const data = await encryptState(state, key);
+  const data = await encryptState(typeof fqBackupState === 'function' ? fqBackupState(state) : state, key);
   download(`planner-backup-${todayStr()}.planner.json`, JSON.stringify({ format: 'planner-backup', v: 1, email, at: new Date().toISOString(), data }), 'application/json');
   toast('Backup criptografado gerado');
 }
@@ -757,7 +757,7 @@ function importBackup() {
       const next = validateBackup(data);
       closeSheet();
       if (!confirm(`Substituir os dados deste aparelho pelo backup? (${next.entries.length} lançamentos, ${next.cards.length} cartões, ${next.tx.length} movimentos de conta)`)) return;
-      replaceState(next); if (syncCfg()) { localStorage.setItem(FORCE_KEY, '1'); bumpSeq(); scheduleSync(300); } render(); toast('Backup restaurado');
+      replaceState(typeof fqKeepKeys === 'function' ? fqKeepKeys(next) : next); if (syncCfg()) { localStorage.setItem(FORCE_KEY, '1'); bumpSeq(); scheduleSync(300); } render(); toast('Backup restaurado');
     } catch (e) { closeSheet(); alert('Não deu para restaurar: ' + (/diferente/.test(e.message) ? 'senha do planner errada.' : e.message || 'arquivo de backup inválido.')); }
   };
   inp.click();
