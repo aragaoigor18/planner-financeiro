@@ -28,7 +28,8 @@ async function rcLoad() { try { RC.meta = (await rcTx('meta', 'readonly', s => s
 async function rcPut(m, blob, keepT) { if (!keepT) m.t = Date.now(); await rcTx('meta', 'readwrite', s => s.put(m)); if (blob) await rcTx('img', 'readwrite', s => s.put(blob, m.id)); const i = RC.meta.findIndex(x => x.id === m.id); i >= 0 ? RC.meta[i] = m : RC.meta.push(m); }
 async function rcDel(id) { await rcTx('meta', 'readwrite', s => s.delete(id)); await rcTx('img', 'readwrite', s => s.delete(id)); RC.meta = RC.meta.filter(x => x.id !== id); }
 const rcImg = id => rcTx('img', 'readonly', s => s.get(id));
-rcLoad();
+// Terminou de ler os comprovantes: atualiza a contagem da caixa de entrada
+rcLoad().then(() => { if ((ui.tab === 'home' || ui.tab === 'inbox') && !document.querySelector('#sheet-root .sheet') && !(typeof lk !== 'undefined' && lk.locked)) render(); });
 
 // ---------- Leitura do texto (OCR feito pelo iPhone) ----------
 const MES = { jan: 1, fev: 2, mar: 3, abr: 4, mai: 5, jun: 6, jul: 7, ago: 8, set: 9, out: 10, nov: 11, dez: 12 };

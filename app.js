@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.1.57 · divergências de limite';
+const APP_VERSION = '1.1.58 · caixa de entrada';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -408,7 +408,7 @@ function renderTabs() {
 }
 function render() {
   renderTabs();
-  const v = { home: viewHome, ext: viewExt, cal: viewCal, pay: viewPay, cards: viewCards, menu: viewMenu, profile: viewProfile, bills: viewBills, rides: viewRides, report: viewReport, rcpt: typeof viewRcpt === 'function' ? viewRcpt : viewHome, assist: typeof viewAssist === 'function' ? viewAssist : viewHome }[ui.tab] || viewHome;
+  const v = { home: viewHome, ext: viewExt, cal: viewCal, pay: viewPay, cards: viewCards, menu: viewMenu, profile: viewProfile, bills: viewBills, rides: viewRides, report: viewReport, rcpt: typeof viewRcpt === 'function' ? viewRcpt : viewHome, inbox: typeof viewInbox === 'function' ? viewInbox : viewHome, assist: typeof viewAssist === 'function' ? viewAssist : viewHome }[ui.tab] || viewHome;
   // Uma tela que falhar ao desenhar não deixa o app em branco: mostra o erro e caminhos de volta
   let html;
   try { html = v(); } catch (e) {
@@ -553,6 +553,7 @@ function viewHome() {
       <div>
         ${balance}
         ${mpCardHtml()}
+        ${ibHomeHtml()}
         ${quick}
         ${empty ? card(`<div class="card-head">${ic('sparkle')}<span class="grow strong">Comece por aqui</span></div>
           <p class="small">Cadastre seus cartões (com dia de fechamento e vencimento), suas contas fixas e seu salário. O calendário calcula sozinho quanto sobra em cada dia do mês.</p>
@@ -1117,6 +1118,7 @@ document.addEventListener('submit', e => {
       const po = wasPaid && !reconciled ? payOpts(key) : null; // forma/banco informados continuam
       if (wasPaid && !reconciled) setPaid(evOf(old), false); // desfaz o ajuste antigo…
       Object.assign(old, en);
+      if (String(old.id).startsWith('ib-') && old.category === 'outros') (state.catMemory ||= {})[norm(old.name)] = 'outros'; // v58: classificado
       if (wasPaid && !reconciled && !old.cardId) setPaid(evOf(old), true, { ...po, inc }); // …e refaz com o valor/conta/data novos
     } else {
       state.entries.push(en);
@@ -1151,7 +1153,7 @@ document.addEventListener('submit', e => {
     save(); closeSheet(); render(); toast('Conta salva');
   } else if (type === 'ctx') {
     const t = state.cardTx.find(x => x.id === d.id);
-    if (t && t.category !== d.category) {
+    if (t && (t.category !== d.category || d.category === 'outros')) { // "Outros" escolhido conta como classificado (v58)
       (state.catMemory ||= {})[norm(t.name)] = d.category;
       for (const o of [...state.cardTx, ...state.tx]) if (norm(o.name) === norm(t.name)) o.category = d.category;
     }
@@ -1159,7 +1161,7 @@ document.addEventListener('submit', e => {
   } else if (type === 'tx') {
     const t = state.tx.find(x => x.id === d.id);
     if (t) {
-      const changed = t.category !== d.category;
+      const changed = t.category !== d.category || d.category === 'outros';
       t.type = d.type; t.category = d.category; t.own = !!d.own;
       if (changed) { // aprende: mesmo nome → mesma categoria (agora e nas próximas importações)
         (state.catMemory ||= {})[norm(t.name)] = d.category;
