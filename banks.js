@@ -469,6 +469,123 @@ document.addEventListener('click', e => {
   save(); render(); sheetLim(id);
 });
 
+// ---------- Limite informado pelo banco (v57) ----------
+// paidAdj['lr57:<id>'] = { amt: 0, at, lr57: { card, bankC, plannerC, limitC, undoAt? } }: referência manual em
+// centavos, só para comparar. Não mexe em saldo, fatura, limite nem usado.
+const toCents = v => Math.round(v * 100);
+const lrList = card => Object.entries(state.paidAdj || {}).filter(([k, x]) => k.startsWith('lr57:') && x && x.lr57 && x.lr57.card === card)
+  .map(([key, x]) => ({ key, ...x })).sort((a, b) => b.at - a.at);
+const lrRef = card => lrList(card).find(m => !m.lr57.undoAt) || null;
+const lrNow = c => c.limit > 0 ? { total: toCents(c.limit), calc: toCents(c.limit - cardUsed(c)) } : { total: null, calc: null };
+// Desatualizada: 24 h, cálculo ou limite diferente do gravado, ou hora no futuro (5 min de folga entre os relógios)
+const lrStale = (r, s, now = Date.now()) => r.at - now > 3e5 || now - r.at >= 864e5 || r.lr57.plannerC !== s.calc || r.lr57.limitC !== s.total;
+// Leitura estrita: parseMoney transformaria texto inválido em zero
+function lrRead(v) {
+  let s = String(v ?? '').trim().replace(/^R\$\s*/, '');
+  if (/^(\d+|\d{1,3}(\.\d{3})+)(,\d{1,2})?$/.test(s)) s = s.replace(/\./g, '').replace(',', '.');
+  else if (!/^\d+\.\d{1,2}$/.test(s)) return null;
+  const n = toCents(Number(s));
+  return Number.isSafeInteger(n) ? n : null;
+}
+const lrMoney = n => money(n / 100);
+const lrSigned = n => state.hidden ? money(0) : signed(n / 100); // com o olho fechado, nem o sinal aparece
+const lrPhrase = d => state.hidden || !d ? '' : d > 0 ? `O Planner mostra ${lrMoney(d)} a mais.` : `O banco mostra ${lrMoney(-d)} a mais que o Planner.`;
+const lrStamp = at => `${toDate(dayOfTs(at)).toLocaleDateString('pt-BR')} às ${hm(at)}`;
+const lrLine = (label, value) => `<div class="kv"><span class="grow">${label}</span><b>${value}</b></div>`;
+function lrBlock(c) {
+  const s = lrNow(c), r = lrRef(c.id), data = `data-id="${c.id}"`;
+  const hist = lrList(c.id).length ? linkRow('', 'Histórico de referências', '', 'lr-hist', data) : '';
+  if (s.calc == null) return hist;
+  if (!r) return `<button class="btn outline block mt-2" data-action="lr-new" ${data}>Informar limite do banco</button>${hist}`;
+  const d = s.calc - r.lr57.bankC, stale = lrStale(r, s);
+  return `<div class="sep"></div>${lrLine(stale ? 'Última referência do banco' : 'Informado pelo banco', lrMoney(r.lr57.bankC))}
+    ${d ? lrLine(stale ? 'Diferença para o cálculo de hoje' : 'Diferença', lrSigned(d)) : ''}
+    ${stale ? '<p class="note"><span class="badge warn">Referência desatualizada</span></p>' : `<p class="note">${d ? lrPhrase(d) : '✓ Valores coincidem'}</p>`}
+    <p class="note mt-0">Conferido em ${lrStamp(r.at)}</p>
+    ${d ? linkRow('', 'Entender diferença', '', 'lr-why', data) : ''}${linkRow('', 'Atualizar referência', '', 'lr-new', data)}${hist}`;
+}
+const LR_WHY = [['Compra pendente', 'Uma compra recente pode ter comprometido o limite antes de aparecer na fatura.'],
+  ['Autorização temporária', 'Alguns estabelecimentos reservam parte do limite durante uma autorização.'],
+  ['Corrida de Uber ou 99', 'Confira se há uma corrida recente ou uma autorização ainda não identificada.'],
+  ['Data de lançamento ou fechamento', 'O banco e o Planner podem estar considerando datas diferentes para uma compra.'],
+  ['Fatura sem detalhamento completo', 'Confira os valores da fatura que ainda não têm compras identificadas.'],
+  ['Referência desatualizada', 'O limite pode ter mudado desde a última conferência.']];
+function sheetLrWhy(cardId) {
+  const c = state.cards.find(x => x.id === cardId), r = c && lrRef(c.id); if (!r) return;
+  const s = lrNow(c), d = s.calc == null ? null : s.calc - r.lr57.bankC;
+  const sem = [...new Set(Object.entries(state.paidAdj || {}).filter(([k, x]) => k.startsWith('fm:') && x && x.fm && x.fm.card === c.id).map(([, x]) => x.fm.ym))]
+    .sort().map(ym => invoice(c, ym)).filter(i => !i.paid && i.semDet > 0);
+  openSheet(`${sheetHead('Entender diferença')}<p class="sheet-hint"><b>${esc(c.name)}</b></p>
+    ${card(`${lrLine('Planner', s.calc == null ? '—' : lrMoney(s.calc))}${lrLine('Banco', lrMoney(r.lr57.bankC))}${lrLine('Diferença', d == null ? '—' : lrSigned(d))}<p class="note">${d == null ? '' : lrPhrase(d)}</p>`)}
+    <p class="sheet-hint">O que pode explicar essa diferença?</p>
+    ${card(LR_WHY.map(([t, x]) => `<p class="note"><b>${t}.</b> ${x}</p>`).join('')
+      + sem.map(i => `<p class="note">A fatura de ${monthYear(i.ym)} tem ${money(i.semDet)} sem detalhamento. Isso não prova que seja a causa.</p>`).join(''))}
+    <p class="note">São possíveis explicações. A referência do banco não altera compras, faturas ou saldos.</p>
+    ${s.calc == null ? '' : `<button type="button" class="btn primary block mt-2" data-action="lr-new" data-id="${c.id}">Atualizar referência</button>`}`);
+}
+const lrToken = c => { const m = lrList(c.id)[0]; return JSON.stringify([lrNow(c), m && m.key, m && m.lr57.undoAt]); };
+function sheetLr(cardId) {
+  const c = state.cards.find(x => x.id === cardId); if (!c || lrNow(c).calc == null) return;
+  if (state.hidden) return toast('Mostre os valores para informar o limite.');
+  openSheet(`${sheetHead('Conferir limite')}
+    <form data-form="lr57" id="lr-form"><input type="hidden" name="id" value="${c.id}">
+      <p class="sheet-hint"><b>${esc(c.name)}</b> · digite o limite disponível que aparece agora no aplicativo do banco.</p>
+      ${field('Disponível no banco', '<input name="bank" inputmode="decimal" autocomplete="off">', 'money')}
+      <div id="lr-prev" aria-live="polite"></div>
+      <div class="btns"><button type="button" class="btn outline" data-action="close-sheet">Cancelar</button><button class="btn primary">Confirmar</button></div>
+    </form>`);
+  paintLr();
+}
+function paintLr() {
+  const f = $('#lr-form'); if (!f) return;
+  if (state.hidden) { closeSheet(); return toast('Mostre os valores para informar o limite.'); } // olho fechado em outro aparelho
+  const c = state.cards.find(x => x.id === f.elements.id.value); if (!c) return;
+  const s = lrNow(c), n = lrRead(f.elements.bank.value);
+  f.dataset.seen = lrToken(c);
+  $('#lr-prev').innerHTML = s.calc == null ? '' : card(`${lrLine('Planner', lrMoney(s.calc))}${lrLine('Banco', n == null ? '—' : lrMoney(n))}${lrLine('Diferença', n == null ? '—' : lrSigned(s.calc - n))}
+    ${n == null ? '' : `<p class="note">${lrPhrase(s.calc - n) || 'Os valores coincidem.'}</p>`}
+    ${n > s.total ? `<p class="note">Acima do limite total do cartão (${lrMoney(s.total)}). Confira se digitou certo.</p>` : ''}
+    <p class="note">Só esta referência é salva. Compras, faturas e saldos não mudam.</p>`);
+}
+function lrSave(f) {
+  const c = state.cards.find(x => x.id === f.elements.id.value); if (!c) return;
+  if (state.hidden) return paintLr();
+  const s = lrNow(c), bankC = lrRead(f.elements.bank.value);
+  if (bankC == null || s.calc == null) return toast('Digite o limite que aparece no banco');
+  if (f.dataset.seen !== lrToken(c)) { paintLr(); return toast('O limite mudou enquanto você conferia. Revise os valores.'); }
+  if (bankC > s.total && !confirm(`O valor do banco (${lrMoney(bankC)}) passa do limite total do cartão (${lrMoney(s.total)}). Salvar assim mesmo? O limite cadastrado não muda.`)) return;
+  (state.paidAdj ||= {})['lr57:' + uid()] = { amt: 0, acc: null, at: Date.now(), lr57: { card: c.id, bankC, plannerC: s.calc, limitC: s.total } };
+  save(); render(); closeSheet(); toast('Referência salva ✓');
+}
+function lrUndo(key) { // só a última, uma vez: volta a valer a anterior
+  const m = (state.paidAdj || {})[key]; if (!m || !m.lr57 || m.lr57.undoAt || lrList(m.lr57.card)[0].key !== key) return false;
+  state.paidAdj[key] = { ...m, lr57: { ...m.lr57, undoAt: Date.now() } };
+  return true;
+}
+function sheetLrHist(cardId) {
+  const c = state.cards.find(x => x.id === cardId); if (!c) return;
+  openSheet(`${sheetHead('Histórico de referências')}<p class="sheet-hint">${esc(c.name)}</p>
+    ${lrList(c.id).map(({ key, at, lr57: r }, i) => card(`<div class="kv"><span class="grow">${lrStamp(at)}</span>${r.undoAt ? '<span class="badge">desfeita</span>' : ''}</div>
+      ${lrLine('Banco', lrMoney(r.bankC))}${lrLine('Planner', lrMoney(r.plannerC))}${r.plannerC === r.bankC ? '<p class="note">✓ Valores coincidiam</p>' : lrLine('Diferença', lrSigned(r.plannerC - r.bankC))}
+      ${i === 0 && !r.undoAt ? `<button type="button" class="btn outline block mt-2" data-action="lr-undo" data-id="${key}" data-card="${c.id}">Desfazer última referência</button>` : ''}`)).join('') || '<p class="note">Nenhuma referência.</p>'}`);
+}
+document.addEventListener('input', e => { if (e.target.closest('#lr-form')) paintLr(); });
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-action]'); if (!b) return;
+  const { action, id } = b.dataset;
+  if (action === 'lr-new') sheetLr(id);
+  else if (action === 'lr-why') sheetLrWhy(id);
+  else if (action === 'lr-hist') sheetLrHist(id);
+  else if (action === 'lr-undo' && confirm('Desfazer a última referência? A anterior volta a valer. Compras, faturas e saldos não mudam.')) {
+    if (lrUndo(id)) { save(); render(); toast('Referência desfeita'); } else toast('O histórico mudou: confira de novo');
+    sheetLrHist(b.dataset.card);
+  }
+});
+document.addEventListener('submit', e => {
+  const f = e.target; if (!f.dataset || f.dataset.form !== 'lr57') return;
+  e.preventDefault(); lrSave(f);
+});
+
 // ---------- Parcelas já pagas / primeira fatura (v54) ----------
 // Na compra (entries): first = mês da parcela 1, paidN = já pagas fora do app. Histórico em paidAdj['pc:<id>']
 // = { amt: 0, at, pc: { card, entry, name, created, before, after, undoAt? } }: não mexe em saldo.

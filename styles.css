@@ -191,6 +191,7 @@ svg.i { width: var(--icon); height: var(--icon); stroke: currentColor; fill: non
 .badge.late { background: var(--c-danger-soft); color: var(--c-danger); }
 .badge.ok { background: var(--c-success-soft); color: var(--c-success); }
 .badge.soon { background: var(--c-brand-soft); color: var(--c-brand-text); }
+.badge.warn { background: var(--c-warn-soft); color: var(--c-warn); }
 .empty { text-align: center; color: var(--c-text-2); font-size: var(--fs-callout); padding: var(--sp-4) var(--sp-2); }
 
 /* ---------- Abas, segmentado, navegação de mês ---------- */

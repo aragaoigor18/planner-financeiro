@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.1.56 · rendimento separado';
+const APP_VERSION = '1.1.57 · divergências de limite';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -703,7 +703,7 @@ function viewCards() {
     ${pcList(c.id).length ? `<button class="btn outline block mt-2" data-action="pc-hist" data-id="${c.id}">Correções de parcelas</button>` : ''}`);
   // 2) Limite com barra de uso
   const limitCard = card(`<div class="row"><span class="grow sum-lbl">Limite disponível${c.limit && limScan(c).review.length ? ' (a confirmar)' : ''}</span><b class="lim-v">${c.limit ? money(c.limit - used) : '—'}</b></div>
-    ${c.limit ? `<span class="meter lim-meter ${limLevel(used, c.limit)}"><i style="width:${pct}%"></i></span><div class="note">Usado ${money(used)} de ${money(c.limit)}${used > c.limit ? ' · acima do limite' : used >= c.limit * 0.9 ? ' · perto do limite' : ''}</div>` : `<div class="note">Informe o limite em Editar cartão para acompanhar quanto ainda dá para usar.</div>`}${limNotice(c)}`);
+    ${c.limit ? `<span class="meter lim-meter ${limLevel(used, c.limit)}"><i style="width:${pct}%"></i></span><div class="note">Usado ${money(used)} de ${money(c.limit)}${used > c.limit ? ' · acima do limite' : used >= c.limit * 0.9 ? ' · perto do limite' : ''}</div>` : `<div class="note">Informe o limite em Editar cartão para acompanhar quanto ainda dá para usar.</div>`}${limNotice(c)}${lrBlock(c)}`);
   // 3) Ajustes da fatura (menos usados, ficam por último e discretos)
   const adjust = inv.total > 0 || hasImp ? card(`<div class="card-title">Ajustes desta fatura</div>
     ${inv.total > 0 ? `<p class="note">Vencimento no mês errado? Mude o mês desta fatura:</p>
