@@ -435,6 +435,37 @@ function mkUndo(id) {
   state.paidAdj['m:' + id] = { amt: 0, acc: m.acc, at: m.at, mk: { ...m.mk, undoAt: a.undoAt } };
   return true;
 }
+// ---------- Faturas antigas a conferir (v55) ----------
+// "Ainda devo" = paidAdj['lim:<cartão>:<mês>']; "Já paguei" = paga sem mexer no saldo, como na conciliação.
+const limHeld = id => Object.keys(state.paidAdj || {}).filter(k => k.startsWith(`lim:${id}:`)).map(k => k.split(':')[2]).sort();
+function limNotice(c) {
+  const rev = limScan(c).review, held = limHeld(c.id);
+  if (!rev.length && !held.length) return '';
+  return (rev.length ? `<p class="note">${rev.length} fatura(s) antiga(s) a conferir, somando ${money(round2(rev.reduce((s, x) => s + x.total, 0)))}. Não entram no usado até você confirmar.</p>` : '')
+    + `<button class="btn outline block mt-2" data-action="lim" data-id="${c.id}">${rev.length ? 'Confirmar situação' : 'Faturas antigas confirmadas'}</button>`;
+}
+function sheetLim(cardId) {
+  const c = state.cards.find(x => x.id === cardId); if (!c) return;
+  const rev = limScan(c).review, line = (ym, v) => `<div class="kv"><span class="grow"><b>${monthYear(ym)}</b></span><b>${money(v)}</b></div>`;
+  const data = ym => `data-id="${c.id}" data-ym="${ym}"`;
+  openSheet(`${sheetHead('Faturas antigas')}<p class="sheet-hint"><b>${esc(c.name)}</b>. O app não sabe se estas faturas foram pagas. Nada aqui mexe no saldo das contas.</p>
+    ${rev.map(x => card(`${line(x.ym, x.total)}<div class="btns"><button type="button" class="btn outline" data-action="lim-due" ${data(x.ym)}>Ainda devo</button><button type="button" class="btn primary" data-action="lim-paid" ${data(x.ym)}>Já paguei</button></div>`)).join('')}
+    ${limHeld(c.id).filter(ym => !state.paid[`c:${c.id}:${ym}`]).map(ym => card(`${line(ym, invoice(c, ym).detail)}<p class="note mt-0">Confirmada como em aberto: conta no limite.</p><button type="button" class="btn outline block mt-2" data-action="lim-undo" ${data(ym)}>Desfazer</button>`)).join('')}
+    ${!rev.length && !limHeld(c.id).length ? '<p class="note">Nada a conferir.</p>' : ''}`);
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-action]'); if (!b) return;
+  const { action, id, ym } = b.dataset, key = `c:${id}:${ym}`;
+  if (action === 'lim') return sheetLim(id);
+  if (action === 'lim-paid') {
+    if (!confirm(`Marcar a fatura de ${monthYear(ym)} como já paga? O saldo das contas não muda. Para desfazer, abra o mês em Cartões e toque em Desmarcar.`)) return;
+    state.paid[key] = true; (state.paidAdj ||= {})[key] = { amt: 0, acc: null, at: Date.now(), recon: true };
+  } else if (action === 'lim-due') (state.paidAdj ||= {})[`lim:${id}:${ym}`] = { amt: 0, acc: null, at: Date.now() };
+  else if (action === 'lim-undo') delete state.paidAdj[`lim:${id}:${ym}`];
+  else return;
+  save(); render(); sheetLim(id);
+});
+
 // ---------- Parcelas já pagas / primeira fatura (v54) ----------
 // Na compra (entries): first = mês da parcela 1, paidN = já pagas fora do app. Histórico em paidAdj['pc:<id>']
 // = { amt: 0, at, pc: { card, entry, name, created, before, after, undoAt? } }: não mexe em saldo.
@@ -1065,7 +1096,7 @@ function importedInvoiceItems(c, ym) {
   } else {
     // parcelas que ainda vão cair: projeta a partir da última fatura importada antes deste mês
     // (só para faturas que ainda vão vencer: fatura passada que não foi importada não é inventada)
-    const prev = cardDue(c, ym) >= todayStr() ? imported.filter(y => y < ym).sort().pop() : null;
+    const prev = cardDue(c, ym) >= LIM_REF ? imported.filter(y => y < ym).sort().pop() : null;
     if (prev) for (const t of state.cardTx) {
       if (t.cardId !== c.id || t.ym !== prev || t.of <= t.n) continue;
       const k = monthsBetween(prev, ym);

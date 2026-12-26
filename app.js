@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.1.54 · parcelas já pagas';
+const APP_VERSION = '1.1.55 · limite e faturas antigas';
 /* Planner Financeiro — PWA sem dependências. Dados ficam no aparelho (localStorage). */
 
 // ================= Utilidades =================
@@ -161,6 +161,7 @@ function replaceState(next) { state = next; replacingState = true; try { save();
 const ui = { tab: 'home', calYm: ymOf(todayStr()), calSel: todayStr(), payYm: ymOf(todayStr()), cardIdx: 0, cardYm: null, extYm: ymOf(todayStr()), extMode: 'conta', extAcc: null };
 
 // ================= Regras de cartão =================
+const LIM_REF = '2026-12-26'; // data da v1.1.55: referência fixa do limite (ver limScan)
 // Fatura "do mês M" = a que vence no mês M. Fecha no dia de fechamento do mês M
 // (ou do mês anterior, se o fechamento vier depois do vencimento no calendário).
 // Compra feita NO dia do fechamento ainda entra nesta fatura; a partir do dia seguinte, na próxima.
@@ -210,23 +211,32 @@ function invoice(c, ym) {
   const semDet = mk ? round2(mk.fm.total - (detail - fresh)) : 0; // o que o banco mostra e ainda não tem compra
   const key = `c:${c.id}:${ym}`;
   const t = todayStr(), closing = cardClosing(c, ym), due = cardDue(c, ym);
-  const status = state.paid[key] ? 'paga' : !mk && !imp && items.length && items.every(x => x.proj) ? 'prevista' : total <= 0 && t > closing ? 'sem compras' : t > closing ? (t > due ? 'vencida' : 'fechada') : 'aberta';
+  const status = state.paid[key] ? 'paga' : !mk && !imp && t <= due && items.length && items.every(x => x.proj) ? 'prevista' : total <= 0 && t > closing ? 'sem compras' : t > closing ? (t > due ? 'vencida' : 'fechada') : 'aberta';
   return { ym, items, total, key, due, closing, paid: !!state.paid[key], status, mk, detail, semDet };
 }
 const openInvoiceYm = c => invoiceYmFor(c, todayStr());
 // Melhor dia de compra: o dia seguinte ao fechamento (a compra já cai na fatura seguinte)
 const bestBuyDay = c => (c.closingDay % 31) + 1;
-function cardUsed(c) {
-  let s = 0;
-  const o = openInvoiceYm(c);
-  for (let k = -3; k <= 36; k++) {
-    const ym = ymAdd(o, k);
+// v55: vencida e não paga consome limite sem prazo. Antes do piso (o que a janela antiga já deixava de fora) o app
+// não sabe se foi paga: fica "a conferir", fora do usado, até o usuário dizer. Piso = data fixa: virar o mês não libera.
+const limFloor = c => ymAdd(invoiceYmFor(c, LIM_REF), -3);
+function limScan(c) {
+  const floor = limFloor(c); let lo = floor, hi = openInvoiceYm(c);
+  const see = ym => { if (ym < lo) lo = ym; if (ym > hi) hi = ym; };
+  for (const e of state.entries) if (e.cardId === c.id) { const f = firstYm(e, c); see(f); see(ymAdd(f, (e.installments || 1) - 1)); }
+  for (const t of state.cardTx) if (t.cardId === c.id) { see(t.ym); see(ymAdd(t.ym, Math.max(0, t.of - t.n))); }
+  for (const k in state.invoices) if (k.startsWith(c.id + ':')) see(k.split(':')[1]);
+  for (const k in state.paidAdj || {}) { const x = state.paidAdj[k]; if (k.startsWith('fm:') && x && x.fm && x.fm.card === c.id) see(x.fm.ym); }
+  let cents = 0; const review = [];
+  for (let ym = lo; ym <= hi; ym = ymAdd(ym, 1)) {
     if (state.paid[`c:${c.id}:${ym}`] || (state.skipInv || {})[`c:${c.id}:${ym}`]) continue;
-    const inv = invoice(c, ym);
-    s += inv.mk ? inv.total : inv.detail; // conferida: vale o total do banco, sem criar parcelas
+    const inv = invoice(c, ym), v = Math.round((inv.mk ? inv.total : inv.detail) * 100); // conferida: vale o total do banco
+    if (ym < floor && !inv.mk && !(state.paidAdj || {})[`lim:${c.id}:${ym}`]) { if (v > 0) review.push({ ym, total: v / 100 }); continue; }
+    cents += v;
   }
-  return Math.round(s * 100) / 100;
+  return { used: cents / 100, review };
 }
+const cardUsed = c => limScan(c).used;
 
 // ================= Eventos do mês =================
 const sign = ev => ev.kind === 'income' ? 1 : -1;
@@ -486,7 +496,7 @@ function viewHome() {
       <div class="row small"><span class="mc"><i></i><i></i></span><span class="grow">${esc(c.name)}${c.last4 ? ' · ' + esc(c.last4) : ''}</span></div>
       <div class="label">Fatura aberta</div><div class="mid">${money(inv.total)}</div>
       <div class="small">Vence ${shortDate(inv.due)} · melhor compra dia ${bestBuyDay(c)}</div>
-      ${c.limit ? `<div class="bar ${limLevel(used, c.limit)}"><i style="width:${pct}%"></i></div><div class="small">Disponível ${money(c.limit - used)}</div>` : ''}
+      ${c.limit ? `<div class="bar ${limLevel(used, c.limit)}"><i style="width:${pct}%"></i></div><div class="small">Disponível ${money(c.limit - used)}${limScan(c).review.length ? ' · a confirmar' : ''}</div>` : ''}
     </button>`;
   }).join('')}</div>` : card(`<div class="empty">Nenhum cartão ainda.<div class="btns"><button class="btn outline" data-action="new" data-kind="card">Adicionar cartão</button></div></div>`);
 
@@ -692,8 +702,8 @@ function viewCards() {
     ${inv.paid ? '' : `<button class="btn outline block mt-2" data-action="fat" data-id="${c.id}" data-ym="${ym}">Conferir fatura</button>`}
     ${pcList(c.id).length ? `<button class="btn outline block mt-2" data-action="pc-hist" data-id="${c.id}">Correções de parcelas</button>` : ''}`);
   // 2) Limite com barra de uso
-  const limitCard = card(`<div class="row"><span class="grow sum-lbl">Limite disponível</span><b class="lim-v">${c.limit ? money(c.limit - used) : '—'}</b></div>
-    ${c.limit ? `<span class="meter lim-meter ${limLevel(used, c.limit)}"><i style="width:${pct}%"></i></span><div class="note">Usado ${money(used)} de ${money(c.limit)}${used > c.limit ? ' · acima do limite' : used >= c.limit * 0.9 ? ' · perto do limite' : ''}</div>` : `<div class="note">Informe o limite em Editar cartão para acompanhar quanto ainda dá para usar.</div>`}`);
+  const limitCard = card(`<div class="row"><span class="grow sum-lbl">Limite disponível${c.limit && limScan(c).review.length ? ' (a confirmar)' : ''}</span><b class="lim-v">${c.limit ? money(c.limit - used) : '—'}</b></div>
+    ${c.limit ? `<span class="meter lim-meter ${limLevel(used, c.limit)}"><i style="width:${pct}%"></i></span><div class="note">Usado ${money(used)} de ${money(c.limit)}${used > c.limit ? ' · acima do limite' : used >= c.limit * 0.9 ? ' · perto do limite' : ''}</div>` : `<div class="note">Informe o limite em Editar cartão para acompanhar quanto ainda dá para usar.</div>`}${limNotice(c)}`);
   // 3) Ajustes da fatura (menos usados, ficam por último e discretos)
   const adjust = inv.total > 0 || hasImp ? card(`<div class="card-title">Ajustes desta fatura</div>
     ${inv.total > 0 ? `<p class="note">Vencimento no mês errado? Mude o mês desta fatura:</p>
